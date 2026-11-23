@@ -5,5 +5,9 @@ log/
 **/*cache**
 
 .worktree/
-.vscode/
 .claude/
+
+!.vscode/settings.json
+!.vscode/extensions.json
+
+rosbag*

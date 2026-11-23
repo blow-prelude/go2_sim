@@ -1,0 +1,11 @@
+{
+    "clangd.path": "/usr/bin/clangd-20",
+    "clangd.arguments": [
+        "--background-index",
+        "--completion-style=detailed",
+        "--query-driver=/usr/bin/c++,/usr/bin/cc"
+    ],
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "C_Cpp.autocomplete": "disabled",
+    "C_Cpp.errorSquiggles": "disabled"
+}

@@ -1,0 +1,3 @@
+# 使用 colcon 汇总的编译数据库，沿用各包的头文件路径、宏和编译选项。
+CompileFlags:
+  CompilationDatabase: build
