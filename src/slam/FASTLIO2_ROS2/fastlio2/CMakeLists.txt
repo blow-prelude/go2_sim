@@ -67,6 +67,17 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_lio_input test/test_lio_input.py TIMEOUT 40)
+
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_snapshot_imu test/test_snapshot_imu.cpp
+    src/map_builder/imu_processor.cpp src/map_builder/ieskf.cpp)
+  if(TARGET test_snapshot_imu)
+    target_include_directories(test_snapshot_imu PRIVATE src)
+    target_link_libraries(test_snapshot_imu ${PCL_LIBRARIES} Sophus::Sophus)
+  endif()
+
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights
   # comment the line when a copyright and license is added to all source files

@@ -28,6 +28,7 @@ struct NodeConfig
     std::string lidar_topic = "/livox/lidar";
     std::string body_frame = "body";
     std::string world_frame = "lidar";
+    double imu_acc_scale = 10.0;
     bool print_time_cost = false;
 };
 struct StateData
@@ -50,7 +51,7 @@ public:
         RCLCPP_INFO(this->get_logger(), "LIO Node Started");
         loadParameters();
 
-        m_imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(m_node_config.imu_topic, 10, std::bind(&LIONode::imuCB, this, std::placeholders::_1));
+        m_imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(m_node_config.imu_topic, rclcpp::SensorDataQoS(), std::bind(&LIONode::imuCB, this, std::placeholders::_1));
         m_lidar_sub = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(m_node_config.lidar_topic, 10, std::bind(&LIONode::lidarCB, this, std::placeholders::_1));
 
         m_body_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("body_cloud", 10000);
@@ -70,6 +71,7 @@ public:
     void loadParameters()
     {
         this->declare_parameter("config_path", "");
+        m_node_config.imu_acc_scale = this->declare_parameter<double>("imu_acc_scale", m_node_config.imu_acc_scale);
         std::string config_path;
         this->get_parameter<std::string>("config_path", config_path);
 
@@ -122,7 +124,7 @@ public:
             RCLCPP_WARN(this->get_logger(), "IMU Message is out of order");
             std::deque<IMUData>().swap(m_state_data.imu_buffer);
         }
-        m_state_data.imu_buffer.emplace_back(V3D(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z) * 10.0,
+        m_state_data.imu_buffer.emplace_back(V3D(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z) * m_node_config.imu_acc_scale,
                                              V3D(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z),
                                              timestamp);
         m_state_data.last_imu_time = timestamp;
@@ -130,6 +132,9 @@ public:
     void lidarCB(const livox_ros_driver2::msg::CustomMsg::SharedPtr msg)
     {
         CloudType::Ptr cloud = Utils::livox2PCL(msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range, m_builder_config.lidar_max_range);
+        if (cloud->empty())
+            return;
+
         std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
         double timestamp = Utils::getSec(msg->header);
         if (timestamp < m_state_data.last_lidar_time)
@@ -158,7 +163,7 @@ public:
             return false;
 
         Vec<IMUData>().swap(m_package.imus);
-        while (!m_state_data.imu_buffer.empty() && m_state_data.imu_buffer.front().time < m_package.cloud_end_time)
+        while (!m_state_data.imu_buffer.empty() && m_state_data.imu_buffer.front().time <= m_package.cloud_end_time)
         {
             m_package.imus.emplace_back(m_state_data.imu_buffer.front());
             m_state_data.imu_buffer.pop_front();

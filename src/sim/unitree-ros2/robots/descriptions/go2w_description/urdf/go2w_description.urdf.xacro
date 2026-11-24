@@ -4,6 +4,8 @@
   <xacro:include filename="$(find go2w_description)/urdf/const.xacro"/>
   <xacro:include filename="$(find mid360_simulation)/urdf/mid360.xacro"/>
 
+  <xacro:arg name="body_link" default="body"/>
+  <xacro:arg name="lidar_link" default="lidar"/>
   <xacro:property name="mesh_prefix" value="file://$(find go2w_description)/meshes" />
 
   <xacro:macro name="leg" params="prefix front left">
@@ -55,7 +57,7 @@
     </link>
     <joint name="${prefix}_hip_joint" type="revolute">
       <origin xyz="${hip_offset_x*front_sign} ${hip_offset_y*left_sign} ${hip_offset_z}" rpy="0 0 0" />
-      <parent link="body" />
+      <parent link="$(arg body_link)" />
       <child link="${prefix}_hip" />
       <axis xyz="1 0 0" />
       <xacro:if value="${(left == True)}">
@@ -239,7 +241,7 @@
   <link name="base"/>
 
   <!-- Body -->
-  <link name="body">
+  <link name="$(arg body_link)">
     <inertial>
       <origin xyz="${body_com_x} ${body_com_y} ${body_com_z}" rpy="0 0 0" />
       <mass value="${body_mass}" />
@@ -260,7 +262,7 @@
   </link>
   <joint name="body_joint" type="fixed">
     <parent link="base" />
-    <child link="body" />
+    <child link="$(arg body_link)" />
   </joint>
 
   <!-- Head Upper-->
@@ -279,7 +281,7 @@
   </link>
   <joint name="Head_upper_joint" type="fixed" dont_collapse="true">
     <origin xyz="0.285 0 0.01" rpy="0 0 0" />
-    <parent link="body" />
+    <parent link="$(arg body_link)" />
     <child link="Head_upper" />
     <axis xyz="0 0 0" />
   </joint>
@@ -346,7 +348,7 @@
   </link>
   <joint name="imu_joint" type="fixed">
     <origin xyz="-0.02557 0 0.04232" rpy="0 0 0" />
-    <parent link="body" />
+    <parent link="$(arg body_link)" />
     <child link="imu" />
     <axis xyz="0 0 0" />
   </joint>
@@ -408,7 +410,7 @@
   </gazebo>
 
   <!-- Lidar -->
-  <link name="lidar">
+  <link name="$(arg lidar_link)">
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <mass value="0" />
@@ -417,11 +419,11 @@
   </link>
   <joint name="lidar_joint" type="fixed">
     <origin xyz="0.28945 0 -0.046825" rpy="${PI} 2.8782 0" />
-    <parent link="body" />
-    <child link="lidar" />
+    <parent link="$(arg body_link)" />
+    <child link="$(arg lidar_link)" />
     <axis xyz="0 0 0" />
   </joint>
-  <gazebo reference="lidar">
+  <gazebo reference="$(arg lidar_link)">
     <sensor name="unitree_lidar_l1" type="ray">
       <pose>0 0 0 0 0 0</pose>
       <visualize>false</visualize>
@@ -457,7 +459,7 @@
           <namespace>lidar</namespace>
           <remapping>~/out:=scan</remapping>
         </ros>
-        <frame_name>lidar</frame_name>
+        <frame_name>$(arg lidar_link)</frame_name>
       </plugin>
     </sensor>
   </gazebo>
@@ -472,7 +474,7 @@
   </link> -->
   <joint name="camera_joint" type="fixed">
     <origin xyz="0.325 0 0.043" rpy="0 0 0" />
-    <parent link="body" />
+    <parent link="$(arg body_link)" />
     <child link="camera" />
     <axis xyz="0 0 0" />
   </joint>

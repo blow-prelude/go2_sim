@@ -11,3 +11,4 @@ log/
 !.vscode/extensions.json
 
 rosbag*
+**/*.zip

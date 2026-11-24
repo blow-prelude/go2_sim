@@ -1,0 +1,121 @@
+# AGENTS.md
+
+> 本文档位于项目根目录，由**用户与 Agent 共同维护**，作为本仓库的长期工程契约与协作上下文。
+> 原则：保持精炼、准确，只记录已确认的事实与稳定约束；当架构分层、关键接口、构建测试方式或核心约定发生变化时，应同步更新本文档。
+
+---
+
+## 1. 项目定位与阶段目标
+
+- **目标**：完成 **Unitree Go2**（足式）与 **Unitree Go2w**（轮足式）的建图（SLAM）与导航系统开发，支持多种算法方案的横向对比与验证，覆盖**仿真验证**与**真机部署**两条链路。
+- **当前阶段**：聚焦**仿真阶段**（Ubuntu 22.04 / ROS 2 Humble / Gazebo Classic 11），优先打通 Go2 / Go2w 仿真与建图闭环，随后逐步扩展多套 SLAM、定位与导航算法，并保持算法层与平台解耦以平滑迁移真机。
+
+---
+
+## 2. 核心工程契约
+
+### 2.1 架构分层（单一职责）
+
+每一层只承担单一职责，依赖关系单向清晰，禁止跨层耦合与反向渗透：
+
+1. **平台适配层（仿真 / 驱动）** — `src/sim/`、`src/driver/`
+   - 负责机器人模型、运动控制、传感器仿真插件或真机硬件驱动。
+   - 对外暴露标准 ROS 2 接口（Topic / Service / Action / TF），不感知上层具体使用哪种 SLAM 或导航算法。
+2. **算法层（SLAM / 定位 / 导航）** — `src/slam/`（及后续 `src/nav/` 等）
+   - 负责建图、状态估计、重定位、路径规划与运动决策等核心算法。
+   - 只依赖标准传感器与里程计接口，不硬编码特定仿真器、特定机型或真机驱动内部细节。
+3. **系统集成层（编排与配置）** — `src/bringup/`
+   - 负责统一启动入口、机型切换（`go2` / `go2w`）、运行环境切换（仿真 / 真机）、算法方案切换、参数装配、话题重映射与场景资源管理。
+   - 仿真与真机差异（如 `use_sim_time`、IMU 单位尺度、外参、话题名）统一收敛在适配层与 `bringup` 配置边界，不侵入算法核心。
+
+### 2.2 模块解耦（面向接口）
+
+- 各模块之间通过明确的 **ROS 2 接口、TF 语义、Launch 参数和配置文件契约**协作，不依赖其他模块的内部实现。
+- 同一能力的不同算法方案（如不同 LIO/SLAM/PGO/Nav2 方案）应对齐输入输出接口边界，使方案切换与对比只需在 `bringup` 层调整启动分支或配置。
+- 上游/第三方基础包（`unitree-ros2`、`FASTLIO2_ROS2`、`livox_ros_driver2`、`mid360_simulation`）尽量保持原结构整洁：优先在 `bringup` 中做封装、配置与组合；确需修改上游包时，仅做最小必要的接口修正，不顺带重构无关代码。
+
+### 2.3 代码风格与健壮性策略
+
+- **简约与高可维护性**：以最小清晰实现完成目标，避免过度抽象、无谓封装层和重复逻辑。
+- **边界校验（Fail Fast）**：在模块对外接口处做适当且明确的校验——包括 Launch 参数、YAML 配置加载、ROS 回调输入、消息有效性、外部文件/模型路径等；遇到非法输入或缺失资源时直接报错或按契约显式处理，不静默兜底、不伪造数据。
+- **内部不做防御型编程**：通过边界校验后的内部逻辑和私有函数默认前置条件成立，不做冗余判空、重复参数检查、层层 `try/catch` 或掩盖问题的默认值回退。
+
+---
+
+## 3. 工作空间结构与现状
+
+| 路径 | 层级 / 职责 | 说明 |
+| --- | --- | --- |
+| `build.sh` | 构建入口 | 加载 ROS 2 Humble，注入本地 GTSAM 4.3 / Sophus 路径并执行 `colcon build --symlink-install` |
+| `src/bringup/` | 系统集成层 | `bringup` 包：统一 launch、配置、地图、RViz 与 Gazebo 世界资源（`worlds/` 含可用房间模型及部分未解压 `.zip` 场景） |
+| `src/driver/livox_ros_driver2/` | 驱动与消息层 | Livox 真机驱动及 `CustomMsg` / `CustomPoint` 消息定义 |
+| `src/sim/mid360_simulation/` | 仿真传感层 | Livox Mid-360 Gazebo 射线仿真插件与 `mid360.xacro` 宏（含 gtest） |
+| `src/sim/unitree-ros2/` | 仿真平台层 | `champ`（步态控制）、`champ_teleop`、`go2w_control`、`go2_description` / `go2w_description`、`go2_config` / `go2w_config` |
+| `src/slam/FASTLIO2_ROS2/` | SLAM 算法层 | `fastlio2`（前端 LIO）、`pgo`（GTSAM 位姿图回环）、`localizer`（重定位）、`hba`（离线优化）、`interface`（服务接口） |
+| `docs/devel/` | 设计文档 | 技术方案与阶段设计记录（阅读时需区分“待实施设计”与“已落地代码”） |
+| `.clangd` / `.vscode/` | 开发配置 | C++17 语言服务复用 `build/compile_commands.json` |
+
+---
+
+## 4. 关键接口与已知约束
+
+- **双机型差异（Go2 vs Go2w）**
+  - Go2 机身根坐标系为 `base_link`（含 `trunk`），Go2w 为 `base`（含 `body`）；两者的控制器集合、控制入口和仿真出生高度不同，切换机型须成套切换描述、坐标系与控制配置。
+  - `go2w_description` 已挂载 Mid-360；`go2_description` 原始描述未挂载 Mid-360，扩展挂载应在 `bringup` 侧封装且采用无附加质量、无碰撞体配置，避免改变原有步态动力学。
+- **传感器与 SLAM 接口注意点**
+  - Mid-360 仿真发布 `/livox/lidar`（`sensor_msgs/msg/PointCloud2`）、`/livox/lidar_custom`（`livox_ros_driver2/msg/CustomMsg`）和 `/livox/imu`（`sensor_msgs/msg/Imu`）。两种点云共享仿真快照时间，CustomMsg 点偏移为 0。仿真入口向 FASTLIO2 传入 `imu_acc_scale=1.0`（m/s²），旧入口仍默认 10。
+  - Mid-360 雷达与内置 IMU 外参：URDF 中 `livox -> livox_imu` 平移为 `[0.011, 0.02329, -0.04412]`，对应 FASTLIO2 配置的 `t_il` 为反向 `[-0.011, -0.02329, 0.04412]`，`r_il` 为单位阵。
+  - `fastlio2`、`pgo`、`localizer`、`hba` 的 YAML 配置由节点内部 `yaml-cpp` 通过 `config_path` 参数直接读取，属于**普通 YAML**，不是 ROS 2 `ros__parameters` 文件。
+- **TF 边界**
+  - 严格遵守单发布者原则：同一 child frame 不能由 CHAMP 里程计链与 SLAM 估计链同时发布。统一启动中 SLAM 使用 `[map ->] lidar -> body`；Go2w 封装将物理机身、原装雷达的 TF 改为 `go2w_body`、`go2w_lidar`（旧入口保持原帧名）。
+
+---
+
+## 5. 构建、测试与运行
+
+### 构建
+
+始终通过根目录脚本编译（脚本已配置 `-DROS_EDITION=ROS2 -DDISTRO_ROS=humble`、编译数据库及第三方库路径），支持透传 `colcon build` 参数：
+
+```bash
+# 全量构建
+./build.sh
+
+# 指定包构建 / 限制并发
+./build.sh --packages-select bringup mid360_simulation
+./build.sh --executor sequential
+```
+
+> **第三方动态库注意**：本机 GTSAM 4.3 安装于 `/home/ww/program/3rdparty/gtsam/install`（Sophus 位于 `/home/ww/program/3rdparty/Sophus/install`）。运行依赖 GTSAM 的节点（如 `pgo`）前，需确保 `/home/ww/program/3rdparty/gtsam/install/lib` 位于 `LD_LIBRARY_PATH` 前列，避免误加载系统 `/usr/local/lib` 中的旧版库。
+
+### 测试与联调
+
+```bash
+# 加载工作空间环境
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+# 运行指定包测试
+colcon test --packages-select bringup fastlio2 mid360_simulation go2w_description go2w_config
+colcon test-result --verbose
+
+# 无界面启动：默认离线室内世界 + Go2 + 纯 LIO
+ros2 launch bringup sim_mapping.launch.py gui:=false rviz:=false
+# 切换轮足与在线 PGO：追加 model:=go2w mapping_mode:=pgo
+```
+
+- Gazebo 场景入口放在 `src/bringup/worlds/<场景名>/<文件>.world`，`bringup` 只导出 `${prefix}/worlds`；子目录中的模型用相对于该根的 `model://<场景名>/...` URI，避免同名模型串用。
+- 统一入口默认通过 `params_file` 向 Gazebo 传入 `champ_gazebo/config/gazebo.yaml`（`/clock` 发布频率配置为 200 Hz），避免默认 10 Hz 使 CHAMP 步态相位跳变。
+- 统一入口先在 Gazebo 暂停时配置控制器，恢复物理并确认 MID360 IMU 稳定后才启动建图；外部 world 需要使用 ODE 物理引擎。
+- 涉及 Gazebo 的测试或仿真联调，应显式隔离 `ROS_DOMAIN_ID` 与 `GAZEBO_MASTER_URI`，并在结束后清理本次启动的仿真进程，不影响其他会话。
+- 修改接口、launch 参数、URDF 挂载或关键状态逻辑时，应补充对应的自动化测试（pytest / gtest）并先验证失败再验证通过。
+
+---
+
+## 6. 协作与演进规范
+
+- **设计先行**：跨模块改动、新算法接入或复杂接口设计先在 `docs/devel/YYYY-MM-DD-<主题>.md` 中写明边界、接口契约与验证方案。
+- **提交信息**：遵循 Conventional Commits 风格（如 `feat(slam): ...`、`fix(bringup): ...`、`docs: ...`）。
+- **持续维护本文档**：
+  - 用户与 Agent 均可提议或直接更新 `AGENTS.md`。
+  - 新增顶层能力模块（如导航层 `src/nav/`、新 SLAM 方案、真机接入层）、调整构建依赖或沉淀新工程契约时，同步精简更新对应章节，删除过时表述。

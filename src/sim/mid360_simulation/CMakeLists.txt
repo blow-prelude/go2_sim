@@ -22,6 +22,8 @@ find_package(geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(gazebo_dev REQUIRED)
 find_package(gazebo_ros REQUIRED)
+# Gazebo must import JsonCpp before the PCL/VTK dependency of the Livox package.
+find_package(livox_ros_driver2 REQUIRED)
 find_package(Boost REQUIRED COMPONENTS chrono)
 
 # ============================================================
@@ -50,6 +52,7 @@ ament_target_dependencies(mid360_plugin
   rclcpp
   std_msgs
   sensor_msgs
+  livox_ros_driver2
   geometry_msgs
   gazebo_dev
   gazebo_ros
@@ -90,8 +93,12 @@ install(DIRECTORY scan_mode/
 # ============================================================
 ament_export_libraries(mid360_plugin)
 ament_export_include_directories(include)
+ament_export_dependencies(livox_ros_driver2)
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_cloud_messages test/test_cloud_messages.py TIMEOUT 35)
+
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_mid360_ode_multiray_shape test/test_mid360_ode_multiray_shape.cpp
     ENV GAZEBO_MASTER_URI=http://127.0.0.1:11370

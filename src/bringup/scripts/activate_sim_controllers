@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Activate configured controllers and wait for the robot to settle."""
+
+import math
+import time
+
+from builtin_interfaces.msg import Duration
+from controller_manager_msgs.srv import SwitchController
+import rclpy
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.utilities import remove_ros_args
+from sensor_msgs.msg import Imu
+from std_srvs.srv import Empty
+
+
+class StationaryImu:
+    """Find an uninterrupted half-second of stationary simulation IMU data."""
+
+    def __init__(self):
+        self.first_stamp = None
+        self.last_stamp = None
+        self.samples = []
+
+    def observe(self, imu):
+        acc = imu.linear_acceleration
+        gyro = imu.angular_velocity
+        stamp = imu.header.stamp.sec * 10**9 + imu.header.stamp.nanosec
+        if stamp == self.last_stamp:
+            return False
+        if self.last_stamp is not None and not 0 < stamp - self.last_stamp <= 100_000_000:
+            self.samples.clear()
+        self.last_stamp = stamp
+        if not self.samples:
+            self.first_stamp = stamp
+        self.samples.append(((acc.x, acc.y, acc.z), math.hypot(gyro.x, gyro.y, gyro.z)**2))
+        if stamp - self.first_stamp < 500_000_000:
+            return False
+
+        # Use window statistics: contact and control jitter can be large even at rest.
+        count = len(self.samples)
+        mean_acc = tuple(sum(axis) / count for axis in zip(*(a for a, _ in self.samples)))
+        acc_variance = sum(math.dist(a, mean_acc)**2 for a, _ in self.samples) / count
+        mean_gyro_squared = sum(g for _, g in self.samples) / count
+        self.samples.clear()
+        return (abs(math.hypot(*mean_acc) - 9.81) <= 0.5
+                and acc_variance <= 5.0**2 and mean_gyro_squared <= 0.2**2)
+
+
+def _wait_until_stationary(node):
+    window = StationaryImu()
+    ready = False
+
+    def on_imu(imu):
+        nonlocal ready
+        ready = window.observe(imu)
+
+    # FASTLIO2 uses its first IMU samples to estimate gravity and gyro bias.
+    node.create_subscription(Imu, '/livox/imu', on_imu, qos_profile_sensor_data)
+    deadline = time.monotonic() + 30.0
+    while not ready and time.monotonic() < deadline and rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=0.1)
+    if not ready:
+        raise RuntimeError('Robot did not settle: no steady /livox/imu window after activation')
+
+
+def main():
+    controllers = remove_ros_args()[1:]
+    rclpy.init()
+    node = rclpy.create_node('activate_sim_controllers')
+    switch = node.create_client(SwitchController, '/controller_manager/switch_controller')
+    unpause = node.create_client(Empty, '/unpause_physics')
+    try:
+        for client in (switch, unpause):
+            if not client.wait_for_service(timeout_sec=15.0):
+                raise RuntimeError(f'Service unavailable: {client.srv_name}')
+
+        # Switching completes in the control loop, which does not run while paused.
+        # Submit both requests only after the spawner has configured all controllers.
+        activate = switch.call_async(SwitchController.Request(
+            activate_controllers=controllers, strictness=SwitchController.Request.STRICT,
+            activate_asap=True, timeout=Duration(sec=10),
+        ))
+        resume = unpause.call_async(Empty.Request())
+        rclpy.spin_until_future_complete(node, resume, timeout_sec=10.0)
+        if not resume.done():
+            raise RuntimeError('Gazebo did not resume physics')
+        resume.result()
+        rclpy.spin_until_future_complete(node, activate, timeout_sec=10.0)
+        if not activate.done() or not activate.result().ok:
+            raise RuntimeError(f'Could not activate controllers: {controllers}')
+        _wait_until_stationary(node)
+        return 0
+    except RuntimeError as error:
+        node.get_logger().error(str(error))
+        return 1
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

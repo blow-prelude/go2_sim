@@ -8,7 +8,7 @@
 
     功能特性:
     - 基于真实 Mid-360 扫描模式的点云仿真
-    - 发布标准 sensor_msgs/PointCloud2 消息
+    - 发布 sensor_msgs/PointCloud2 和 livox_ros_driver2/CustomMsg 消息
     - 支持 URDF/Xacro 集成
     - 包含真实 3D 模型和 IMU 坐标系
   </description>
@@ -23,6 +23,7 @@
   <depend>rclcpp</depend>
   <depend>std_msgs</depend>
   <depend>sensor_msgs</depend>
+  <depend>livox_ros_driver2</depend>
   <depend>geometry_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>gazebo</depend>
@@ -39,6 +40,10 @@
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
   <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>xacro</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

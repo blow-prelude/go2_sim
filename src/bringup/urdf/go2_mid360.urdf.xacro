@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<robot name="go2" xmlns:xacro="http://ros.org/wiki/xacro">
+  <xacro:include filename="$(find go2_description)/xacro/robot.xacro"/>
+  <xacro:include filename="$(find mid360_simulation)/urdf/mid360.xacro"/>
+
+  <!-- Match Go2w's visual-only mounting plate on the head-top boss (trunk z = 0.0888 m). -->
+  <link name="mid360_mount">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.10 0.08 0.008"/>
+      </geometry>
+      <material name="mid360_mount_gray">
+        <color rgba="0.18 0.18 0.20 1"/>
+      </material>
+    </visual>
+  </link>
+  <joint name="mid360_mount_joint" type="fixed">
+    <origin xyz="0.221 0 0.0928" rpy="0 0 0"/>
+    <parent link="trunk"/>
+    <child link="mid360_mount"/>
+  </joint>
+  <gazebo reference="mid360_mount">
+    <material>Gazebo/DarkGrey</material>
+  </gazebo>
+
+  <!-- MID360 mesh bottom is 0.045 m below its frame; sit it on the plate. -->
+  <xacro:mid360 name="livox" parent="mid360_mount" mass="0" collision="false">
+    <origin xyz="0 0 0.049" rpy="0 0 0"/>
+  </xacro:mid360>
+</robot>

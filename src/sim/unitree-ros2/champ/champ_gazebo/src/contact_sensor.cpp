@@ -14,6 +14,7 @@
  * limitations under the License.
  *
 */
+#include <chrono>
 #include <rclcpp/rclcpp.hpp>
 #include <iostream>
 #include <champ/utils/urdf_loader.h>
@@ -96,24 +97,16 @@ class ContactSensor: public rclcpp::Node
 		}
 };
 
-void exitHandler(int sig)
-{
-	gazebo::client::shutdown();
-	rclcpp::shutdown();
-}
-
 int main(int argc, char **argv)
 {
 	rclcpp::init(argc, argv);
 	auto node = std::make_shared<ContactSensor>();
-	rclcpp::Rate loop_rate(50);
-
-	while (rclcpp::ok())
-	{
-		node->publishContacts();
-		rclcpp::spin_some(node);
-		loop_rate.sleep();
-	}
+	auto timer = node->create_wall_timer(std::chrono::milliseconds(20),
+	                                    [node] { node->publishContacts(); });
+	rclcpp::spin(node);
+	timer.reset();
+	node.reset();
+	gazebo::client::shutdown();
 	rclcpp::shutdown();
 	return 0;
 }

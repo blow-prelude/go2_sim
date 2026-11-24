@@ -3,7 +3,7 @@
  * @brief Mid-360 激光雷达点云仿真插件实现
  *
  * 实现基于真实扫描模式的 Livox Mid-360 激光雷达仿真
- * 发布标准 ROS2 PointCloud2 消息
+ * 发布 ROS2 PointCloud2 和 Livox CustomMsg 消息
  */
 
 #include <rclcpp/rclcpp.hpp>
@@ -39,7 +39,7 @@ Mid360PointsPlugin::~Mid360PointsPlugin() {}
 
 /**
  * @brief 将 CSV 数据转换为扫描旋转信息
- * @param datas CSV 原始数据 [time, azimuth_deg, zenith_deg]
+ * @param datas CSV 原始数据 [index, azimuth_deg, zenith_deg]
  * @param infos 输出的旋转信息列表
  */
 static void convertDataToRotateInfo(
@@ -54,7 +54,6 @@ static void convertDataToRotateInfo(
         if (data.size() == 3)
         {
             RotateInfo info;
-            info.time = data[0];
             info.azimuth = data[1] * deg_to_rad;
             // 转换为标准右手坐标系角度
             info.zenith = data[2] * deg_to_rad - M_PI_2;
@@ -114,6 +113,8 @@ void Mid360PointsPlugin::Load(sensors::SensorPtr _parent, sdf::ElementPtr sdf)
     // 创建 ROS2 PointCloud2 发布器
     cloudPub_ = rosNode_->create_publisher<sensor_msgs::msg::PointCloud2>(
         curr_scan_topic, 10);
+    customPub_ = rosNode_->create_publisher<livox_ros_driver2::msg::CustomMsg>(
+        curr_scan_topic + "_custom", 10);
 
     // 创建 Gazebo 内部扫描消息发布器
     scanPub_ = gazeboNode_->Advertise<msgs::LaserScanStamped>(
@@ -195,19 +196,23 @@ void Mid360PointsPlugin::OnNewLaserScans()
     InitializeRays(points_pair, rayShape_);
     rayShape_->Update();
 
-    // 设置激光扫描消息时间戳
-    msgs::Set(laserMsg_.mutable_time(), world->SimTime());
+    // 一次射线更新是一个快照，所有点共享同一仿真时刻。
+    const auto sample_time = world->SimTime();
+    msgs::Set(laserMsg_.mutable_time(), sample_time);
     msgs::LaserScan* scan = laserMsg_.mutable_scan();
     InitializeScan(scan);
 
-    // 获取仿真时间 (纳秒)
-    double sim_time_sec = world->SimTime().Double();
-
     // 创建 PointCloud2 消息 (PointXYZI + timestamp 格式)
+    const double timestamp = sample_time.Double();
     sensor_msgs::msg::PointCloud2 cloud2;
-    cloud2.header.stamp.sec = static_cast<int32_t>(sim_time_sec);
-    cloud2.header.stamp.nanosec = static_cast<uint32_t>((sim_time_sec - cloud2.header.stamp.sec) * 1e9);
+    cloud2.header.stamp.sec = sample_time.sec;
+    cloud2.header.stamp.nanosec = sample_time.nsec;
     cloud2.header.frame_id = raySensor_->Name();
+
+    livox_ros_driver2::msg::CustomMsg custom;
+    custom.header = cloud2.header;
+    custom.timebase = static_cast<uint64_t>(sample_time.sec) * 1000000000ULL + sample_time.nsec;
+    custom.points.reserve(points_pair.size());
 
     // 设置点云字段 (x, y, z, intensity, timestamp)
     cloud2.fields.resize(5);
@@ -237,50 +242,45 @@ void Mid360PointsPlugin::OnNewLaserScans()
     cloud2.is_dense = true;
     cloud2.is_bigendian = false;
 
-    // 收集有效点
-    std::vector<uint8_t> point_data;
-    point_data.reserve(points_pair.size() * cloud2.point_step);
-
-    size_t point_count = 0;
-    for (auto& pair : points_pair)
+    // 收集同一组有效点到两种消息。ODE 返回的是从射线起点到命中点的距离。
+    cloud2.data.reserve(points_pair.size() * cloud2.point_step);
+    for (const auto& pair : points_pair)
     {
-        auto range = rayShape_->GetRange(pair.first);
-
-        // 过滤超出范围的点
-        if (range >= RangeMax() || range <= RangeMin())
+        const auto range = rayShape_->GetRange(pair.first) + minDist_;
+        if (!(range > minDist_ && range < maxDist_))
         {
             continue;
         }
 
-        // 计算点云坐标
-        auto rotate_info = pair.second;
+        const auto& rotate_info = pair.second;
         ignition::math::Quaterniond ray;
         ray.Euler(ignition::math::Vector3d(0.0, rotate_info.zenith, rotate_info.azimuth));
         auto axis = ray * ignition::math::Vector3d(1.0, 0.0, 0.0);
         auto point = range * axis;
 
-        // 写入 x, y, z, intensity
-        float x = static_cast<float>(point.X());
-        float y = static_cast<float>(point.Y());
-        float z = static_cast<float>(point.Z());
-        float intensity = 100.0f;
-        // 每个点的时间戳 = 仿真时间 + 点在扫描中的相对时间
-        double timestamp = sim_time_sec + rotate_info.time;
+        auto& livox_point = custom.points.emplace_back();
+        livox_point.x = static_cast<float>(point.X());
+        livox_point.y = static_cast<float>(point.Y());
+        livox_point.z = static_cast<float>(point.Z());
+        livox_point.reflectivity = 100;
+        livox_point.offset_time = 0;
+        livox_point.line = 0;
+        livox_point.tag = 0;
 
-        size_t offset = point_data.size();
-        point_data.resize(offset + cloud2.point_step);
-        memcpy(&point_data[offset], &x, sizeof(float));
-        memcpy(&point_data[offset + 4], &y, sizeof(float));
-        memcpy(&point_data[offset + 8], &z, sizeof(float));
-        memcpy(&point_data[offset + 12], &intensity, sizeof(float));
-        memcpy(&point_data[offset + 16], &timestamp, sizeof(double));
-        point_count++;
+        const float intensity = livox_point.reflectivity;
+        const size_t offset = cloud2.data.size();
+        cloud2.data.resize(offset + cloud2.point_step);
+        auto* data = cloud2.data.data() + offset;
+        memcpy(data, &livox_point.x, sizeof(float));
+        memcpy(data + 4, &livox_point.y, sizeof(float));
+        memcpy(data + 8, &livox_point.z, sizeof(float));
+        memcpy(data + 12, &intensity, sizeof(float));
+        memcpy(data + 16, &timestamp, sizeof(double));
     }
 
-    // 设置点云数据
-    cloud2.width = point_count;
+    custom.point_num = custom.points.size();
+    cloud2.width = custom.point_num;
     cloud2.row_step = cloud2.point_step * cloud2.width;
-    cloud2.data = std::move(point_data);
 
     // 发布 Gazebo 内部消息
     if (scanPub_ && scanPub_->HasConnections())
@@ -290,6 +290,7 @@ void Mid360PointsPlugin::OnNewLaserScans()
 
     // 发布 ROS2 PointCloud2 消息
     cloudPub_->publish(cloud2);
+    customPub_->publish(custom);
 }
 
 //==============================================================================

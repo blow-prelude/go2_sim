@@ -1,0 +1,34 @@
+imu_topic: /livox/imu
+lidar_topic: /livox/lidar_custom
+body_frame: body
+world_frame: lidar
+print_time_cost: false
+
+lidar_filter_num: 6
+lidar_min_range: 0.25
+lidar_max_range: 5.0
+scan_resolution: 0.08
+map_resolution: 0.12
+
+cube_len: 30
+det_range: 5
+move_thresh: 1.5
+
+na: 0.01
+ng: 0.01
+nba: 0.0001
+nbg: 0.0001
+
+# Average half a second of the 200 Hz IMU to reduce stance vibration at startup.
+imu_init_num: 100
+near_search_num: 5
+ieskf_max_iter: 5
+
+gravity_align: true
+esti_il: false
+
+# LiDAR to IMU: inverse of the translation of livox_imu in the LiDAR frame.
+r_il: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+t_il: [-0.011, -0.02329, 0.04412]
+
+lidar_cov_inv: 1000.0

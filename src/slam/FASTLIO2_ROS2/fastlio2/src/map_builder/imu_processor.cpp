@@ -60,9 +60,11 @@ void IMUProcessor::undistort(SyncPackage &package)
 
     const double cloud_time_begin = package.cloud_start_time;
     const double propagate_time_end = package.cloud_end_time;
+    const bool snapshot = cloud_time_begin == propagate_time_end;
 
     m_poses_cache.clear();
-    m_poses_cache.emplace_back(0.0, m_last_acc, m_last_gyro, m_kf->x().v, m_kf->x().t_wi, m_kf->x().r_wi);
+    if (!snapshot)
+        m_poses_cache.emplace_back(0.0, m_last_acc, m_last_gyro, m_kf->x().v, m_kf->x().t_wi, m_kf->x().r_wi);
 
     V3D acc_val, gyro_val;
     double dt = 0.0;
@@ -89,14 +91,21 @@ void IMUProcessor::undistort(SyncPackage &package)
 
         m_last_gyro = gyro_val - m_kf->x().bg;
         m_last_acc = m_kf->x().r_wi * (acc_val - m_kf->x().ba) + m_kf->x().g;
-        double offset = tail.time - cloud_time_begin;
-        m_poses_cache.emplace_back(offset, m_last_acc, m_last_gyro, m_kf->x().v, m_kf->x().t_wi, m_kf->x().r_wi);
+        if (!snapshot)
+        {
+            double offset = tail.time - cloud_time_begin;
+            m_poses_cache.emplace_back(offset, m_last_acc, m_last_gyro, m_kf->x().v, m_kf->x().t_wi, m_kf->x().r_wi);
+        }
     }
 
-    dt = propagate_time_end - imu_time_end;
+    dt = propagate_time_end - std::max(imu_time_end, m_last_propagate_end_time);
     m_kf->predict(inp, dt, m_Q);
     m_last_imu = m_imu_cache.back();
     m_last_propagate_end_time = propagate_time_end;
+
+    // Snapshot points are already in the LiDAR frame at the propagated time.
+    if (snapshot)
+        return;
 
     M3D cur_r_wi = m_kf->x().r_wi;
     V3D cur_t_wi = m_kf->x().t_wi;

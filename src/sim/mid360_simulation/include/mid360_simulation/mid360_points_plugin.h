@@ -15,6 +15,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <livox_ros_driver2/msg/custom_msg.hpp>
 
 #include "mid360_simulation/mid360_ode_multiray_shape.h"
 
@@ -29,7 +30,6 @@ namespace gazebo
  */
 struct RotateInfo
 {
-    double time;      ///< 时间戳 (用于点云时序)
     double azimuth;   ///< 方位角 (水平角度, 弧度)
     double zenith;    ///< 天顶角 (垂直角度, 弧度)
 };
@@ -137,6 +137,9 @@ private:
 
     /// @brief PointCloud2 发布器
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloudPub_;
+
+    /// @brief Livox CustomMsg 发布器
+    rclcpp::Publisher<livox_ros_driver2::msg::CustomMsg>::SharedPtr customPub_;
 
     /// @brief 父坐标系名称
     std::string parentName_;
