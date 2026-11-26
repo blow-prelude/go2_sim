@@ -2,7 +2,6 @@ import os
 from pathlib import Path
 import signal
 import socket
-from struct import unpack_from
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -13,35 +12,45 @@ import pytest
 import rclpy
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
-from sensor_msgs.msg import PointCloud2
 import xacro
 
 
-def lidar_sdf(tmp_path, csv):
+def expand_lidar(tmp_path, options=''):
     macro = Path(get_package_share_directory('mid360_simulation')) / 'urdf/mid360.xacro'
     urdf = tmp_path / 'sensor.xacro'
     urdf.write_text(f'''<robot name="fixture" xmlns:xacro="http://ros.org/wiki/xacro">
       <xacro:include filename="{macro}"/>
-      <xacro:mid360 name="livox" parent="base" mass="0" collision="false">
+      <xacro:mid360 name="livox" parent="base" mass="0" collision="false" {options}>
         <origin xyz="0 0 0" rpy="0 0 0"/>
       </xacro:mid360>
     </robot>''')
-    robot = ET.fromstring(xacro.process_file(str(urdf)).toxml())
+    return ET.fromstring(xacro.process_file(str(urdf)).toxml())
+
+
+@pytest.mark.parametrize('param,value', [('update_rate', 0), ('samples', -1), ('downsample', 0)])
+def test_lidar_rejects_invalid_scan_settings(tmp_path, param, value):
+    with pytest.raises(xacro.XacroException, match=f'MID360 {param}'):
+        expand_lidar(tmp_path, f'{param}="{value}"')
+
+
+def lidar_sdf(tmp_path, csv, noise_stddev):
+    robot = expand_lidar(tmp_path, f'samples="2" noise_stddev="{noise_stddev}"')
     sensor = robot.find('.//sensor[@type="ray"]')
-    sensor.find('plugin/samples').text = '2'
     sensor.find('plugin/csv_file_name').text = str(csv)
     return ET.tostring(sensor, encoding='unicode')
 
 
 @pytest.fixture
-def clouds(tmp_path, monkeypatch):
+def clouds(tmp_path, monkeypatch, request):
+    noise_stddev = getattr(request, 'param', 0.0)
+    frame_count = 5 if noise_stddev else 3
     # One ray hits the box and one misses. Neither CSV index is a timestamp.
     csv = tmp_path / 'pattern.csv'
     csv.write_text('index,azimuth,zenith\n37,0,90\n38,180,90\n')
     world = tmp_path / 'sensor.world'
     world.write_text(f'''<sdf version="1.6"><world name="sensor_test">
       <model name="sensor"><static>true</static><link name="base">
-        {lidar_sdf(tmp_path, csv)}
+        {lidar_sdf(tmp_path, csv, noise_stddev)}
       </link></model>
       <model name="target"><static>true</static><pose>2 0 0 0 0 0</pose><link name="base">
         <collision name="box"><geometry><box><size>1 1 1</size></box></geometry></collision>
@@ -63,15 +72,8 @@ def clouds(tmp_path, monkeypatch):
     node = rclpy.create_node('check_mid360', context=context)
     executor = SingleThreadedExecutor(context=context)
     executor.add_node(node)
-    point_clouds, custom_clouds = {}, {}
-
-    def stamp(msg):
-        return msg.header.stamp.sec, msg.header.stamp.nanosec
-
-    node.create_subscription(PointCloud2, '/livox/lidar',
-                             lambda msg: point_clouds.update({stamp(msg): msg}), 10)
-    node.create_subscription(CustomMsg, '/livox/lidar_custom',
-                             lambda msg: custom_clouds.update({stamp(msg): msg}), 10)
+    custom_clouds = []
+    node.create_subscription(CustomMsg, '/livox/lidar', custom_clouds.append, 10)
     log_path = tmp_path / 'gzserver.log'
     try:
         with log_path.open('w') as log, subprocess.Popen(
@@ -81,10 +83,10 @@ def clouds(tmp_path, monkeypatch):
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline and server.poll() is None:
                     executor.spin_once(timeout_sec=0.1)
-                    if point_clouds.keys() & custom_clouds.keys():
+                    if len(custom_clouds) >= frame_count:
                         break
-                assert point_clouds, log_path.read_text()
-                yield point_clouds, custom_clouds
+                assert len(custom_clouds) >= frame_count, log_path.read_text()
+                yield custom_clouds, node.count_publishers('/livox/lidar_custom')
             finally:
                 if server.poll() is None:
                     server.send_signal(signal.SIGINT)
@@ -98,31 +100,28 @@ def clouds(tmp_path, monkeypatch):
         rclpy.shutdown(context=context)
 
 
-def test_scan_is_published_in_both_formats(clouds):
-    point_clouds, custom_clouds = clouds
-    common = point_clouds.keys() & custom_clouds.keys()
-    assert common, 'No paired PointCloud2 and CustomMsg arrived'
-    sec, nsec = stamp = max(common)
-    cloud, custom = point_clouds[stamp], custom_clouds[stamp]
-    assert cloud.header == custom.header
-    assert cloud.header.frame_id == 'livox'
-    assert cloud.width == custom.point_num == len(custom.points) == 1
-    assert cloud.point_step == cloud.row_step == len(cloud.data) == 24
-    assert custom.timebase == sec * 10**9 + nsec
-    point = custom.points[0]
-    assert point.offset_time == 0
-    assert point.line < 4 and (point.tag & 0x30) in (0, 0x10)
-    x, y, z, intensity, timestamp = unpack_from('<ffffd', cloud.data)
-    assert (x, y, z) == pytest.approx((point.x, point.y, point.z))
-    assert x == pytest.approx(1.5)
-    assert intensity == point.reflectivity
-    assert timestamp == pytest.approx(sec + nsec * 1e-9)
+def test_livox_lidar_publishes_custommsg_without_suffixed_topic(clouds):
+    custom_clouds, suffixed_publishers = clouds
+    assert suffixed_publishers == 0
+    for cloud in custom_clouds:
+        assert cloud.header.frame_id == 'livox'
+        stamp = cloud.header.stamp
+        assert cloud.timebase == stamp.sec * 10**9 + stamp.nanosec
+        assert cloud.point_num == len(cloud.points) == 1
+        point = cloud.points[0]
+        assert point.offset_time == 0
+        assert point.line < 4 and (point.tag & 0x30) in (0, 0x10)
+        assert (point.x, point.y, point.z) == pytest.approx((1.5, 0.0, 0.0))
+        assert point.reflectivity == 100
 
 
-def test_pointcloud2_uses_snapshot_time(clouds):
-    point_clouds, _ = clouds
-    sec, nsec = stamp = max(point_clouds)
-    cloud = point_clouds[stamp]
-    assert cloud.width > 0
-    timestamp = unpack_from('<d', cloud.data, 16)[0]
-    assert timestamp == pytest.approx(sec + nsec * 1e-9)
+@pytest.mark.parametrize('clouds', [0.01], indirect=True)
+def test_configured_noise_applies_to_custommsg(clouds):
+    custom_clouds, _ = clouds
+    coordinates = []
+    for cloud in custom_clouds:
+        assert cloud.point_num == len(cloud.points) == 1
+        x = cloud.points[0].x
+        assert x == pytest.approx(1.5, abs=0.06)
+        coordinates.append(x)
+    assert max(coordinates) - min(coordinates) > 1e-6

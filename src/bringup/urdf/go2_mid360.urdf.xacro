@@ -25,7 +25,9 @@
   </gazebo>
 
   <!-- MID360 mesh bottom is 0.045 m below its frame; sit it on the plate. -->
-  <xacro:mid360 name="livox" parent="mid360_mount" mass="0" collision="false">
+  <xacro:mid360 name="livox" parent="mid360_mount" mass="0" collision="false"
+                update_rate="10" samples="20000" downsample="5"
+                range_max="30.0" noise_stddev="0.01">
     <origin xyz="0 0 0.049" rpy="0 0 0"/>
   </xacro:mid360>
 </robot>

@@ -8,7 +8,7 @@
 
     功能特性:
     - 基于真实 Mid-360 扫描模式的点云仿真
-    - 发布 sensor_msgs/PointCloud2 和 livox_ros_driver2/CustomMsg 消息
+    - 发布 livox_ros_driver2/CustomMsg 点云
     - 支持 URDF/Xacro 集成
     - 包含真实 3D 模型和 IMU 坐标系
   </description>
@@ -22,7 +22,6 @@
   <!-- 运行时依赖 -->
   <depend>rclcpp</depend>
   <depend>std_msgs</depend>
-  <depend>sensor_msgs</depend>
   <depend>livox_ros_driver2</depend>
   <depend>geometry_msgs</depend>
   <depend>tf2_ros</depend>

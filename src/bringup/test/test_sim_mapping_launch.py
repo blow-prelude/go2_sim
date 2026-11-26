@@ -19,13 +19,18 @@ import yaml
 LAUNCH_FILE = Path(__file__).resolve().parents[1] / 'launch/sim_mapping.launch.py'
 
 
-@pytest.fixture
-def entry():
-    assert LAUNCH_FILE.is_file(), 'Missing unified simulation/mapping launch'
-    spec = importlib.util.spec_from_file_location('sim_mapping_launch', LAUNCH_FILE)
+def load_entry(filename):
+    path = LAUNCH_FILE.with_name(filename)
+    assert path.is_file(), f'Missing launch entry: {filename}'
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def entry():
+    return load_entry(LAUNCH_FILE.name)
 
 
 def launch_actions(entry, **overrides):
@@ -98,6 +103,67 @@ def test_launch_defaults(entry):
     assert as_string(dict(gazebo.launch_arguments).get('pause', 'false'), context) == 'true'
 
 
+def test_standalone_sim_runs_rviz_but_no_slam():
+    context, actions = launch_actions(load_entry('sim.launch.py'), gui='false')
+    assert 'mapping_mode' not in context.launch_configurations
+    assert 'lio_config' not in context.launch_configurations
+    include_in(actions, 'gazebo.launch.py', context)
+    spawned = on_exit(actions, process(actions, 'spawn_entity.py'), context, 0)
+    configured = on_exit(actions, process(spawned, 'spawner'), context, 0)
+    activator = process(configured, 'activate_sim_controllers')
+    ready = on_exit(actions, activator, context, 0)
+    executables = {action.node_executable for action in [*actions, *ready]
+                   if isinstance(action, Node)}
+    assert executables.isdisjoint({'lio_node', 'pgo_node'})
+    rviz = process(ready, 'rviz2')
+    config = yaml.safe_load(Path(as_string(rviz.cmd[2], context)).read_text())
+    manager = config['Visualization Manager']
+    assert manager['Global Options']['Fixed Frame'] == 'livox'
+    assert any(display['Class'] == 'rviz_default_plugins/RobotModel'
+               for display in manager['Displays'])
+    assert not any(display.get('Topic', {}).get('Value') == '/livox/lidar'
+                   for display in manager['Displays'])
+
+
+@pytest.mark.parametrize('mode', ['lio', 'pgo'])
+def test_standalone_slam_only_runs_requested_algorithms(mode, tmp_path):
+    context, actions = launch_actions(load_entry('slam.launch.py'), mapping_mode=mode,
+                                      gtsam_lib_dir=str(tmp_path))
+    assert set(context.launch_configurations).isdisjoint({'model', 'world', 'gui', 'rviz'})
+    nodes = [action for action in actions if isinstance(action, Node)]
+    assert len(nodes) == len(actions)
+    assert [node.node_executable for node in nodes] == (
+        ['lio_node', 'pgo_node'] if mode == 'pgo' else ['lio_node'])
+    lio_config = yaml.safe_load(Path(context.launch_configurations['lio_config']).read_text())
+    assert lio_config['lidar_topic'] == '/livox/lidar'
+
+
+def test_standalone_lio_does_not_resolve_pgo_package(tmp_path, monkeypatch):
+    share = tmp_path / 'share'
+    index = share / 'ament_index/resource_index/packages'
+    index.mkdir(parents=True)
+    (index / 'bringup').touch()
+    installed_share = get_package_share_directory('bringup')
+    (share / 'bringup').symlink_to(installed_share, target_is_directory=True)
+    monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path))
+
+    _, actions = launch_actions(load_entry('slam.launch.py'))
+    assert [node.node_executable for node in actions] == ['lio_node']
+
+
+def test_rviz_config_override_is_validated_only_when_enabled(tmp_path):
+    entry = load_entry('sim.launch.py')
+    config = tmp_path / 'custom.rviz'
+    with pytest.raises(RuntimeError, match='rviz_config'):
+        launch_actions(entry, rviz_config=str(config))
+    context, actions = launch_actions(entry, rviz='false', rviz_config=str(config))
+    spawned = on_exit(actions, process(actions, 'spawn_entity.py'), context, 0)
+    configured = on_exit(actions, process(spawned, 'spawner'), context, 0)
+    ready = on_exit(actions, process(configured, 'activate_sim_controllers'), context, 0)
+    assert all(not isinstance(action, Node) or action.node_executable != 'rviz2'
+               for action in ready)
+
+
 def test_gazebo_defaults_to_champ_clock_config(entry):
     context, actions = launch_actions(entry)
     gazebo = include_in(actions, 'gazebo.launch.py', context)
@@ -140,8 +206,21 @@ def test_model_description_and_controllers(entry, model, base, controllers):
         assert links[link_name].find('collision') is None
     assert fixed_chain_xyz(robot, base, 'mid360_mount') == pytest.approx([0.221, 0.0, 0.0928])
     assert fixed_chain_xyz(robot, base, 'livox') == pytest.approx([0.221, 0.0, 0.1418])
-    assert robot.find('.//sensor[@name="livox"]') is not None
-    assert robot.find('.//sensor[@name="livox_imu_sensor"]') is not None
+    ray, = robot.findall('.//sensor[@name="livox"]')
+    assert float(ray.findtext('update_rate')) == (5 if model == 'go2' else 10)
+    plugin = ray.find('plugin[@filename="libmid360_plugin.so"]')
+    assert int(plugin.findtext('samples')) == 4000
+    assert int(plugin.findtext('downsample')) == 1
+    assert float(plugin.findtext('ray/range/max')) == 30.0
+    assert float(plugin.findtext('ray/noise/stddev')) == 0.01
+    assert plugin.findtext('topic') == '/livox/lidar'
+    assert Path(plugin.findtext('csv_file_name')).is_file()
+    mesh = links['livox'].find('visual/geometry/mesh').get('filename')
+    assert Path(mesh.removeprefix('file://')).is_file()
+    assert fixed_chain_xyz(robot, 'livox', 'livox_imu') == pytest.approx(
+        [0.011, 0.02329, -0.04412])
+    imu, = robot.findall('.//sensor[@name="livox_imu_sensor"]')
+    assert imu.findtext('plugin/ros/remapping') == '~/out:=/livox/imu'
     plugins = robot.findall('./gazebo/plugin[@filename="libgazebo_ros2_control.so"]')
     config = yaml.safe_load(Path(plugins[0].findtext('parameters')).read_text())
     assert set(controllers) <= config['controller_manager']['ros__parameters'].keys()
@@ -214,6 +293,10 @@ def test_visualization_and_single_lio(entry, mode, gui, rviz, tmp_path, monkeypa
     deferred = on_exit(actions, process(actions, 'spawn_entity.py'), context, 0)
     configured = on_exit(actions, process(deferred, 'spawner'), context, 0)
     activator = process(configured, 'activate_sim_controllers')
+    assert not any(isinstance(action, Node) and action.node_executable in
+                   {'lio_node', 'pgo_node'} for action in [*actions, *deferred, *configured])
+    with pytest.raises(RuntimeError, match='activate_sim_controllers'):
+        on_exit(actions, activator, context, 1)
     started = on_exit(actions, activator, context, 0)
     executables = [action.node_executable for action in started if isinstance(action, Node)]
     assert executables.count('lio_node') == 1

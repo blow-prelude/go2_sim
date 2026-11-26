@@ -3,17 +3,18 @@
  * @brief Mid-360 激光雷达 Gazebo 仿真插件
  *
  * 实现 Livox Mid-360 激光雷达在 Gazebo 中的仿真
- * 基于真实扫描模式生成点云数据，发布 PointCloud2 消息
+ * 基于真实扫描模式生成点云数据，发布 CustomMsg 消息
  */
 
 #ifndef MID360_SIMULATION_POINTS_PLUGIN_H
 #define MID360_SIMULATION_POINTS_PLUGIN_H
 
+#include <random>
+
 #include <gazebo/plugins/RayPlugin.hh>
 #include <gazebo_ros/node.hpp>
 #include <gazebo/gazebo.hh>
 #include <rclcpp/rclcpp.hpp>
-#include <sensor_msgs/msg/point_cloud2.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 
@@ -41,7 +42,7 @@ struct RotateInfo
  * 继承自 Gazebo RayPlugin，实现激光雷达仿真功能:
  * - 加载扫描模式 CSV 文件
  * - 创建射线传感器
- * - 生成并发布 PointCloud2 消息
+ * - 生成并发布 CustomMsg 消息
  */
 class Mid360PointsPlugin : public RayPlugin
 {
@@ -135,9 +136,6 @@ private:
     /// @brief ROS2 节点指针
     gazebo_ros::Node::SharedPtr rosNode_;
 
-    /// @brief PointCloud2 发布器
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloudPub_;
-
     /// @brief Livox CustomMsg 发布器
     rclcpp::Publisher<livox_ros_driver2::msg::CustomMsg>::SharedPtr customPub_;
 
@@ -164,6 +162,11 @@ private:
 
     /// @brief 最小测距距离
     double minDist_ = 0.1;
+
+    double noiseMean_ = 0.0;
+    double noiseStddev_ = 0.0;
+    std::mt19937 rangeNoiseEngine_;
+    std::normal_distribution<double> unitNormal_;
 };
 
 } // namespace gazebo

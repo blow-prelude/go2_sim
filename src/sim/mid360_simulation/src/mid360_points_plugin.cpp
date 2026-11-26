@@ -3,8 +3,11 @@
  * @brief Mid-360 激光雷达点云仿真插件实现
  *
  * 实现基于真实扫描模式的 Livox Mid-360 激光雷达仿真
- * 发布 ROS2 PointCloud2 和 Livox CustomMsg 消息
+ * 发布 ROS2 Livox CustomMsg 消息
  */
+
+#include <algorithm>
+#include <cmath>
 
 #include <rclcpp/rclcpp.hpp>
 #include <gazebo_ros/node.hpp>
@@ -14,6 +17,7 @@
 #include <gazebo/physics/World.hh>
 #include <gazebo/sensors/RaySensor.hh>
 #include <gazebo/transport/Node.hh>
+#include <ignition/math/Rand.hh>
 
 #include "mid360_simulation/mid360_points_plugin.h"
 #include "mid360_simulation/csv_reader.hpp"
@@ -29,7 +33,7 @@ GZ_REGISTER_SENSOR_PLUGIN(Mid360PointsPlugin)
 // 构造函数和析构函数
 //==============================================================================
 
-Mid360PointsPlugin::Mid360PointsPlugin() {}
+Mid360PointsPlugin::Mid360PointsPlugin() : rangeNoiseEngine_(ignition::math::Rand::Seed()) {}
 
 Mid360PointsPlugin::~Mid360PointsPlugin() {}
 
@@ -93,12 +97,24 @@ void Mid360PointsPlugin::Load(sensors::SensorPtr _parent, sdf::ElementPtr sdf)
     sdfPtr_ = sdf;
     auto rayElem = sdfPtr_->GetElement("ray");
     auto rangeElem = rayElem->GetElement("range");
+    if (rayElem->HasElement("noise"))
+    {
+        auto noiseElem = rayElem->GetElement("noise");
+        noiseMean_ = noiseElem->Get<double>("mean");
+        noiseStddev_ = noiseElem->Get<double>("stddev");
+        if (noiseElem->Get<std::string>("type") != "gaussian" || !std::isfinite(noiseMean_) ||
+            !std::isfinite(noiseStddev_) || noiseStddev_ < 0.0)
+        {
+            RCLCPP_ERROR(rosNode_->get_logger(), "Invalid MID360 Gaussian range noise configuration");
+            return;
+        }
+    }
 
     // 初始化传感器
     raySensor_ = _parent;
-    auto curr_scan_topic = sdf->Get<std::string>("topic");
+    const auto topic = sdf->Get<std::string>("topic");
     RCLCPP_INFO(rclcpp::get_logger("Mid360Plugin"),
-                "ROS 话题: %s", curr_scan_topic.c_str());
+                "ROS 话题: %s", topic.c_str());
 
     // 获取坐标系名称
     childName_ = raySensor_->Name();
@@ -110,15 +126,12 @@ void Mid360PointsPlugin::Load(sensors::SensorPtr _parent, sdf::ElementPtr sdf)
     gazeboNode_ = transport::NodePtr(new transport::Node());
     gazeboNode_->Init(raySensor_->WorldName());
 
-    // 创建 ROS2 PointCloud2 发布器
-    cloudPub_ = rosNode_->create_publisher<sensor_msgs::msg::PointCloud2>(
-        curr_scan_topic, 10);
-    customPub_ = rosNode_->create_publisher<livox_ros_driver2::msg::CustomMsg>(
-        curr_scan_topic + "_custom", 10);
+    // 创建 ROS2 Livox CustomMsg 发布器
+    customPub_ = rosNode_->create_publisher<livox_ros_driver2::msg::CustomMsg>(topic, 10);
 
     // 创建 Gazebo 内部扫描消息发布器
     scanPub_ = gazeboNode_->Advertise<msgs::LaserScanStamped>(
-        curr_scan_topic + "laserscan", 50);
+        topic + "laserscan", 50);
 
     // 转换扫描模式数据
     scanInfos_.clear();
@@ -202,55 +215,25 @@ void Mid360PointsPlugin::OnNewLaserScans()
     msgs::LaserScan* scan = laserMsg_.mutable_scan();
     InitializeScan(scan);
 
-    // 创建 PointCloud2 消息 (PointXYZI + timestamp 格式)
-    const double timestamp = sample_time.Double();
-    sensor_msgs::msg::PointCloud2 cloud2;
-    cloud2.header.stamp.sec = sample_time.sec;
-    cloud2.header.stamp.nanosec = sample_time.nsec;
-    cloud2.header.frame_id = raySensor_->Name();
-
     livox_ros_driver2::msg::CustomMsg custom;
-    custom.header = cloud2.header;
+    custom.header.stamp.sec = sample_time.sec;
+    custom.header.stamp.nanosec = sample_time.nsec;
+    custom.header.frame_id = raySensor_->Name();
     custom.timebase = static_cast<uint64_t>(sample_time.sec) * 1000000000ULL + sample_time.nsec;
     custom.points.reserve(points_pair.size());
 
-    // 设置点云字段 (x, y, z, intensity, timestamp)
-    cloud2.fields.resize(5);
-    cloud2.fields[0].name = "x";
-    cloud2.fields[0].offset = 0;
-    cloud2.fields[0].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    cloud2.fields[0].count = 1;
-    cloud2.fields[1].name = "y";
-    cloud2.fields[1].offset = 4;
-    cloud2.fields[1].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    cloud2.fields[1].count = 1;
-    cloud2.fields[2].name = "z";
-    cloud2.fields[2].offset = 8;
-    cloud2.fields[2].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    cloud2.fields[2].count = 1;
-    cloud2.fields[3].name = "intensity";
-    cloud2.fields[3].offset = 12;
-    cloud2.fields[3].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    cloud2.fields[3].count = 1;
-    cloud2.fields[4].name = "timestamp";
-    cloud2.fields[4].offset = 16;
-    cloud2.fields[4].datatype = sensor_msgs::msg::PointField::FLOAT64;
-    cloud2.fields[4].count = 1;
-
-    cloud2.point_step = 24;  // 4 floats (16 bytes) + 1 double (8 bytes)
-    cloud2.height = 1;
-    cloud2.is_dense = true;
-    cloud2.is_bigendian = false;
-
-    // 收集同一组有效点到两种消息。ODE 返回的是从射线起点到命中点的距离。
-    cloud2.data.reserve(points_pair.size() * cloud2.point_step);
+    // ODE 返回的是从射线起点到命中点的距离。
     for (const auto& pair : points_pair)
     {
-        const auto range = rayShape_->GetRange(pair.first) + minDist_;
-        if (!(range > minDist_ && range < maxDist_))
+        const auto hit_range = rayShape_->GetRange(pair.first) + minDist_;
+        if (!(hit_range > minDist_ && hit_range < maxDist_))
         {
             continue;
         }
+        // 测距噪声用本插件的 RNG，不与 Gazebo 的 IMU 线程共享状态。
+        const auto noise = noiseMean_ +
+            (noiseStddev_ > 0.0 ? noiseStddev_ * unitNormal_(rangeNoiseEngine_) : 0.0);
+        const auto range = std::clamp(hit_range + noise, minDist_, maxDist_);
 
         const auto& rotate_info = pair.second;
         ignition::math::Quaterniond ray;
@@ -266,21 +249,9 @@ void Mid360PointsPlugin::OnNewLaserScans()
         livox_point.offset_time = 0;
         livox_point.line = 0;
         livox_point.tag = 0;
-
-        const float intensity = livox_point.reflectivity;
-        const size_t offset = cloud2.data.size();
-        cloud2.data.resize(offset + cloud2.point_step);
-        auto* data = cloud2.data.data() + offset;
-        memcpy(data, &livox_point.x, sizeof(float));
-        memcpy(data + 4, &livox_point.y, sizeof(float));
-        memcpy(data + 8, &livox_point.z, sizeof(float));
-        memcpy(data + 12, &intensity, sizeof(float));
-        memcpy(data + 16, &timestamp, sizeof(double));
     }
 
     custom.point_num = custom.points.size();
-    cloud2.width = custom.point_num;
-    cloud2.row_step = cloud2.point_step * cloud2.width;
 
     // 发布 Gazebo 内部消息
     if (scanPub_ && scanPub_->HasConnections())
@@ -288,8 +259,6 @@ void Mid360PointsPlugin::OnNewLaserScans()
         scanPub_->Publish(laserMsg_);
     }
 
-    // 发布 ROS2 PointCloud2 消息
-    cloudPub_->publish(cloud2);
     customPub_->publish(custom);
 }
 

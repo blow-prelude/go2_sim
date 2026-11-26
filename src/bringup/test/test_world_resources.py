@@ -48,6 +48,28 @@ def test_bundled_world_resolves_with_only_the_exported_root(world):
     assert parse_world(WORLDS / world).find('world') is not None
 
 
+def test_office_world_contains_only_static_models():
+    entry = WORLDS / 'office/service.world'
+    if not entry.is_file():
+        pytest.skip('Office world requires unpacked local assets')
+    world = parse_world(entry).find('world')
+    models = list(world.iter('model'))
+    dynamic_models = [model.get('name') for model in models
+                      if model.findtext('static') not in ('1', 'true')]
+    assert not dynamic_models, dynamic_models
+    assert all(model.get('name') != 'turtlebot3_waffle_pi' for model in models)
+    assert not world.findall('.//actor')
+
+
+def test_office_uses_one_millisecond_physics_steps():
+    entry = WORLDS / 'office/service.world'
+    if not entry.is_file():
+        pytest.skip('Office world requires unpacked local assets')
+    physics = parse_world(entry).find('world/physics')
+    assert float(physics.findtext('max_step_size')) == pytest.approx(0.001)
+    assert float(physics.findtext('real_time_update_rate')) == pytest.approx(1000.0)
+
+
 @pytest.mark.parametrize('world', ['factory/factory.world', 'office/service.world'])
 def test_world_model_resources_exist(world):
     entry = WORLDS / world

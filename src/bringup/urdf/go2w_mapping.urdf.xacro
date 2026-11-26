@@ -1,7 +1,0 @@
-<?xml version="1.0"?>
-<robot name="go2w" xmlns:xacro="http://ros.org/wiki/xacro">
-  <!-- Keep the physical chassis and stock LiDAR out of the SLAM TF chain. -->
-  <xacro:arg name="body_link" default="go2w_body"/>
-  <xacro:arg name="lidar_link" default="go2w_lidar"/>
-  <xacro:include filename="$(find go2w_description)/urdf/go2w_description.urdf.xacro"/>
-</robot>

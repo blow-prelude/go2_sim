@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<robot name="go2w" xmlns:xacro="http://ros.org/wiki/xacro">
+  <!-- Keep the physical chassis and stock LiDAR out of the SLAM TF chain. -->
+  <xacro:arg name="body_link" default="go2w_body"/>
+  <xacro:arg name="lidar_link" default="go2w_lidar"/>
+  <xacro:include filename="$(find go2w_description)/urdf/go2w_description.urdf.xacro"/>
+  <xacro:include filename="$(find mid360_simulation)/urdf/mid360.xacro"/>
+
+  <!-- Visual-only mounting plate on the head-top boss (body z = 0.0888 m). -->
+  <link name="mid360_mount">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.10 0.08 0.008"/>
+      </geometry>
+      <material name="mid360_mount_gray">
+        <color rgba="0.18 0.18 0.20 1"/>
+      </material>
+    </visual>
+  </link>
+  <joint name="mid360_mount_joint" type="fixed">
+    <origin xyz="-0.064 0 0.0828" rpy="0 0 0"/>
+    <parent link="Head_upper"/>
+    <child link="mid360_mount"/>
+  </joint>
+  <gazebo reference="mid360_mount">
+    <material>Gazebo/DarkGrey</material>
+  </gazebo>
+
+  <!-- MID360 mesh bottom is 0.045 m below its frame; sit it on the plate. -->
+  <xacro:mid360 name="livox" parent="mid360_mount" mass="0" collision="false"
+                update_rate="10" samples="4000" downsample="1"
+                range_max="30.0" noise_stddev="0.01">
+    <origin xyz="0 0 0.049" rpy="0 0 0"/>
+  </xacro:mid360>
+</robot>

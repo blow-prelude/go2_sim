@@ -5,7 +5,7 @@
 ## 功能特性
 
 - 基于真实 Mid-360 扫描模式的点云仿真
-- 发布标准 `sensor_msgs/PointCloud2` 消息
+- 发布 `livox_ros_driver2/msg/CustomMsg` 点云
 - 包含真实 3D 模型 (STL mesh)
 - 支持 URDF/Xacro 集成
 - 内置 IMU 坐标系定义
@@ -97,11 +97,10 @@ source install/setup.bash
 - `${name}` - 激光雷达主体坐标系 (点云参考系)
 - `${name}_imu` - 内置 IMU 坐标系
 
-### 4. 发布的话题
+### 5. 发布的话题
 
-| 话题名称 | 消息类型 | 说明 |
-|----------|----------|------|
-| `/livox/lidar` | `sensor_msgs/PointCloud2` | 点云数据 |
+- `/livox/lidar`（`livox_ros_driver2/msg/CustomMsg`）：点云数据。
+- `/livox/imu`（`sensor_msgs/msg/Imu`）：内置 IMU 数据。
 
 ## 技术规格
 
@@ -188,7 +187,7 @@ def generate_launch_description():
 ## 注意事项
 
 1. 本仿真插件仅支持 ODE 物理引擎
-2. 点云话题名称固定为 `/livox/lidar`，与真实驱动保持一致
+2. 仿真在 `/livox/lidar` 上只发布 `CustomMsg`，不发布 `PointCloud2`；真机驱动的话题不受影响
 3. 扫描模式基于真实 Mid-360 的非重复扫描模式
 
 ## 许可证

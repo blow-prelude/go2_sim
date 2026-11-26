@@ -6,8 +6,8 @@ Panels:
       Expanded:
         - /Global Options1
         - /Status1
-        - /PointCloud21
-        - /PointCloud22
+        - /FASTLIO2 Body Cloud1
+        - /FASTLIO2 World Cloud1
       Splitter Ratio: 0.5
     Tree Height: 1079
   - Class: rviz_common/Selection
@@ -27,7 +27,7 @@ Panels:
     Experimental: false
     Name: Time
     SyncMode: 0
-    SyncSource: PointCloud2
+    SyncSource: FASTLIO2 Body Cloud
 Visualization Manager:
   Class: ""
   Displays:
@@ -67,7 +67,7 @@ Visualization Manager:
       Max Intensity: 195
       Min Color: 0; 0; 0
       Min Intensity: 0
-      Name: PointCloud2
+      Name: FASTLIO2 Body Cloud
       Position Transformer: XYZ
       Selectable: true
       Size (Pixels): 2
@@ -101,7 +101,7 @@ Visualization Manager:
       Max Intensity: 195
       Min Color: 0; 0; 0
       Min Intensity: 0
-      Name: PointCloud2
+      Name: FASTLIO2 World Cloud
       Position Transformer: XYZ
       Selectable: true
       Size (Pixels): 1

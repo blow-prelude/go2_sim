@@ -2,7 +2,6 @@
 <robot xmlns:xacro="http://ros.org/wiki/xacro" name="go2w">
   <!-- Gloabal parameters -->
   <xacro:include filename="$(find go2w_description)/urdf/const.xacro"/>
-  <xacro:include filename="$(find mid360_simulation)/urdf/mid360.xacro"/>
 
   <xacro:arg name="body_link" default="body"/>
   <xacro:arg name="lidar_link" default="lidar"/>
@@ -307,32 +306,6 @@
     <axis xyz="0 0 0" />
   </joint>
   
-  <!-- Visual-only mounting plate on the head-top boss (body z = 0.0888 m). -->
-  <link name="mid360_mount">
-    <visual>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry>
-        <box size="0.10 0.08 0.008"/>
-      </geometry>
-      <material name="mid360_mount_gray">
-        <color rgba="0.18 0.18 0.20 1"/>
-      </material>
-    </visual>
-  </link>
-  <joint name="mid360_mount_joint" type="fixed">
-    <origin xyz="-0.064 0 0.0828" rpy="0 0 0"/>
-    <parent link="Head_upper"/>
-    <child link="mid360_mount"/>
-  </joint>
-  <gazebo reference="mid360_mount">
-    <material>Gazebo/DarkGrey</material>
-  </gazebo>
-
-  <!-- MID360 mesh bottom is 0.045 m below its frame; sit it on the plate. -->
-  <xacro:mid360 name="livox" parent="mid360_mount" mass="0" collision="false">
-    <origin xyz="0 0 0.049" rpy="0 0 0"/>
-  </xacro:mid360>
-
   <xacro:leg prefix="FL" front="True" left="True"/>
   <xacro:leg prefix="FR" front="True" left="False"/>
   <xacro:leg prefix="RL" front="False" left="True"/>

@@ -1,5 +1,5 @@
 imu_topic: /livox/imu
-lidar_topic: /livox/lidar_custom
+lidar_topic: /livox/lidar
 body_frame: body
 world_frame: lidar
 print_time_cost: false

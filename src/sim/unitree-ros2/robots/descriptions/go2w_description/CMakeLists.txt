@@ -16,7 +16,7 @@ install(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
-  ament_add_pytest_test(test_mid360_description test/test_mid360_description.py)
+  ament_add_pytest_test(test_bare_description test/test_bare_description.py)
 endif()
 
 # ament package macro
