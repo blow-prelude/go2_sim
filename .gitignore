@@ -13,3 +13,4 @@ log/
 rosbag*
 **/*.zip
 **/maps/
+**/worlds/
