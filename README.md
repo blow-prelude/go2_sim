@@ -36,8 +36,9 @@ rosdep install --from-paths src --ignore-src -r -y
 # 全量编译
 ./build.sh
 
-# 仅编译指定包
+# 指定包构建 / 限制并发
 ./build.sh --packages-select bringup mid360_simulation
+./build.sh --executor sequential
 ```
 
 ## Quick Start
@@ -64,34 +65,19 @@ ros2 launch bringup sim_mapping.launch.py
 | `model` | 机器人模型：`go2`、`go2w` | `go2` |
 | `mapping_mode` | 建图算法模式：`lio`（纯 FASTLIO2）、`pgo`（FASTLIO2 + GTSAM 位姿图优化） | `lio` |
 | `world` | Gazebo `.world` 文件路径 | `bringup/worlds/indoor/indoor.world` |
-| `gui` | 是否启动 Gazebo 客户端：`true` / `false` | `true` |
-| `rviz` | 是否启动 RViz：`true` / `false` | `true` |
-| `world_init_x` / `y` / `z` / `heading` | 机器人出生位姿（`z:=auto` 时 Go2 为 `0.45`，Go2w 为 `0.56`） | `1.5` / `1.5` / `auto` / `0.0` |
 | `lio_config` | FASTLIO2 YAML 配置路径 | `bringup/config/lio_sim.yaml` |
 | `pgo_config` | PGO YAML 配置路径（空则使用 `pgo/config/pgo.yaml`） | `""` |
-| `gtsam_lib_dir` | `pgo` 进程优先加载的 GTSAM 库目录 | `/home/ww/program/3rdparty/gtsam/install/lib` |
+
 
 ### 4. 常用运行示例
 
-**切换 Go2w（轮足）与 PGO 建图：**
-
-```bash
-ros2 launch bringup sim_mapping.launch.py model:=go2w mapping_mode:=pgo
-```
-
 **切换内置 Gazebo 地图：**
 
-可用场景位于 `src/bringup/worlds/`（详见 [`src/bringup/worlds/README.md`](src/bringup/worlds/README.md)），包括 `indoor/indoor.world`、`bookstore/bookstore.world`、`factory/factory.world`、`hospital/hospital.world`、`office/service.world`、`small_house/small_house.world`、`dynamic_world/dynamic_world.world`、`experiment_rooms/room1.world`~`room4_dynamic.world` 等：
+可用场景位于 `src/bringup/worlds/`（详见 [`src/bringup/worlds/README.md`](src/bringup/worlds/README.md)），常用`office/service.world`
 
 ```bash
 worlds=$(ros2 pkg prefix --share bringup)/worlds
-ros2 launch bringup sim_mapping.launch.py world:="$worlds/experiment_rooms/room2_dynamic.world"
-```
-
-**无界面运行（适合批量测试或远程环境）：**
-
-```bash
-ros2 launch bringup sim_mapping.launch.py gui:=false rviz:=false
+ros2 launch bringup sim_mapping.launch.py world:="$worlds/office/service.world"
 ```
 
 **分开启动仿真与 SLAM：**
@@ -108,6 +94,20 @@ ros2 launch bringup slam.launch.py mapping_mode:=lio
 
 - **Go2 / 通用速度控制**：向 `/cmd_vel` 发送速度指令（例如 `ros2 run teleop_twist_keyboard teleop_twist_keyboard`）。
 - **Go2w**：开启 `gui:=true` 时会自动弹出 `go2w_control` 高层控制窗口，也可直接向其对应 ROS 话题发送控制指令。
+
+
+### 6. 保存 3D 地图
+
+保存 3D 点云地图需在启动时启用 PGO（`mapping_mode:=pgo`），建图完成后确保目标目录已存在，再调用 `/pgo/save_maps` 服务：
+
+```bash
+map_dir=$(mktemp -d "src/bringup/maps/office_pgo_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+ros2 service call /pgo/save_maps interface/srv/SaveMaps   "{file_path: '$map_dir', save_patches: true}"
+```
+
+- 保存目录下会生成合并后的全局点云 `map.pcd`。
+- `save_patches: true` 时会额外保存关键帧点云 `patches/*.pcd` 与位姿文件 `poses.txt`（供后续 `hba` 离线地图优化使用）；仅需导出整张地图时可设为 `false`。
+- 查看地图 `pcl_viewer "$map_dir/map.pcd" `
 
 ## 测试
 
