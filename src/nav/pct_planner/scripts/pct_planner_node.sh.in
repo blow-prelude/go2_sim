@@ -1,0 +1,5 @@
+#!/bin/bash
+# 由 CMake 生成：固定使用工作空间根目录的 uv 虚拟环境运行 PCT 节点，
+# 使 ros2 run / ros2 launch 无需手动激活 .venv。
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "@PCT_VENV_PYTHON@" "$HERE/pct_planner_node.py" "$@"

@@ -50,7 +50,7 @@
 | 路径 | 层级 / 职责 | 说明 |
 | --- | --- | --- |
 | `build.sh` | 构建入口 | 加载 ROS 2 Humble，注入本地 GTSAM 4.3 / Sophus / LibTorch / ONNX Runtime 路径并执行 `colcon build --symlink-install` |
-| `3rdparty/` | 本地推理运行时 | `libtorch`（2.5.0 CPU C++11 ABI）与 `onnxruntime`（1.23.2），不入库 |
+| `3rdparty/` | 统一第三方库目录 | `gtsam-4.1.1`、`osqp`（0.6.2）、`pybind11`（3.0.2）、`libtorch`（2.5.0 CPU C++11 ABI）、`onnxruntime`（1.23.2）；源码与产物不入库，版本与地址见 `3rdparty/README.md` |
 | `src/bringup/` | 系统集成层 | `bringup` 包：统一 launch、配置、地图、RViz 与 Gazebo 世界资源（`worlds/` 含可用房间模型 |
 | `src/control/` | 运动控制层 | `control_input_msgs`、`controller_common`、`rl_quadruped_controller`（ONNX/TorchScript 策略与 FSM） |
 | `src/driver/livox_ros_driver2/` | 驱动与消息层 | Livox 真机驱动及 `CustomMsg` / `CustomPoint` 消息定义 |
@@ -58,6 +58,8 @@
 | `src/sim/mid360_simulation/` | 仿真传感层 | Livox Mid-360 Gazebo 射线仿真插件与 `mid360.xacro` 宏 |
 | `src/sim/unitree-ros2/` | 仿真平台层 | `champ`（Go2w 步态控制）、`champ_teleop`、`go2w_control`、`go2_description` / `go2w_description`、`go2_config` / `go2w_config` |
 | `src/slam/FASTLIO2_ROS2/` | SLAM 算法层 | `fastlio2`（前端 LIO）、`pgo`（GTSAM 位姿图回环）、`localizer`（重定位）、`hba`（离线优化）、`interface`（服务接口） |
+| `src/nav/pct_planner/` | 规划算法层 | `pct_planner`：点云层析（tomogram）全局规划；`launch/pct_planner.launch.py` 只启动规划节点，导航栈由 `bringup` 的 `nav.launch.py` 组合 |
+| `src/nav/scan_planner/` | 规划算法层 | `scan_planner`：SCAN-Planner B 样条轨迹优化 + A* 局部规划；接收全局路径（`/pct_path`）与 TF 位姿、SLAM 世界点云障碍物，输出 `/plan` 与 `/cmd_vel`（见 `docs/devel/2026-12-12-scan-planner适配.md`） |
 
 ---
 
@@ -100,6 +102,10 @@
 > **第三方动态库注意**：本机 GTSAM 4.3 安装于 `/home/ww/program/3rdparty/gtsam/install`（Sophus 位于 `/home/ww/program/3rdparty/Sophus/install`）。运行依赖 GTSAM 的节点（如 `pgo`）前，需确保 `/home/ww/program/3rdparty/gtsam/install/lib` 位于 `LD_LIBRARY_PATH` 前列，避免误加载系统 `/usr/local/lib` 中的旧版库。
 >
 > **RL 推理运行时**：`3rdparty/libtorch`（2.5.0 CPU C++11 ABI）与 `3rdparty/onnxruntime`（1.23.2）由 `build.sh` 注入 `Torch_DIR`、`ONNXRUNTIME_ROOT`、`CMAKE_PREFIX_PATH` 与 `LD_LIBRARY_PATH`；RL 控制器与检查程序带工作空间内 RPATH。缺失时先按 README 下载，再编译 `rl_quadruped_controller`。
+>
+> **Python 虚拟环境**：根目录 `.venv` 由 uv 管理（依赖声明 `pyproject.toml`、锁定 `uv.lock`），提供 `pct_planner` 所需的 CuPy / Open3D / NumPy。`build.sh` 在 `.venv` 缺失时自动 `uv sync`；`pct_planner` 的 CMake 直接引用该解释器，构建时无需激活环境。`pct_planner` 使用 `3rdparty/` 中的 GTSAM 4.1.1 + OSQP（首次编译约 5–10 分钟），与工作空间 GTSAM 4.3 进程内隔离。
+>
+> **第三方库契约**：新增或升级第三方库统一放到 `3rdparty/`，并在 `3rdparty/README.md` 记录版本、项目地址与放置路径；该目录除 README 外均不入库，不提供下载脚本。
 
 ### 快速开始
 
@@ -115,15 +121,23 @@ ros2 launch bringup sim_mapping.launch.py world:=src/bringup/worlds/office/servi
 ros2 launch bringup sim.launch.py gui:=false rviz:=false
 # 在同一 ROS_DOMAIN_ID 下，从终端 B 单独启动 SLAM：
 ros2 launch bringup slam.launch.py
+
+# 导航栈（FASTLIO2 + 重定位 + 全局规划 + RViz）与仿真配合：
+ros2 launch bringup sim.launch.py rviz:=false   # 终端 A：仿真侧必须关 RViz
+ros2 launch bringup nav.launch.py                # 终端 B：默认取 data/maps 下最新建图目录
+ros2 launch bringup nav.launch.py x:=1.0 y:=0.5 yaw:=0.3   # 指定重定位初始位姿（map 帧）
 ```
 
 - Go2 默认 `rl_autostart:=true`，在物理恢复后自动执行 `mode 2 -> 2 -> 3`，约 5.6 s 进入 RL 并站立；需要手动模式时传 `rl_autostart:=false`，再用 `/go2/control_mode` 切换。
 - Go2 速度控制仍使用 `/cmd_vel`；`bringup/control_input_adapter` 负责转换为 `/control_input`。Go2w 仍由 `go2w_control` / CHAMP 链路控制。
 - Gazebo 场景入口放在 `src/bringup/worlds/<场景名>/<文件>.world`，`bringup` 只导出 `${prefix}/worlds`；子目录中的模型用相对于该根的 `model://<场景名>/...` URI，避免同名模型串用。
 - `sim.launch.py` 负责 Gazebo、机器人、控制器、传感器与 RViz；`slam.launch.py` 只负责 FASTLIO2 和可选 PGO。独立仿真默认显示机器人；组合入口使用 LIO/PGO 建图视图，显示 `/fastlio2/body_cloud` 与 `/fastlio2/world_cloud`。分开运行时可通过 `rviz_config:="$(ros2 pkg prefix --share fastlio2)/rviz/fastlio2.rviz"` 为仿真入口选择 LIO 点云视图。
+- `nav.launch.py` 只负责导航侧（FASTLIO2 前端 + `localizer` 重定位 + PCT 全局规划器 + SCAN-Planner 局部规划器 + `bringup/config/nav.rviz`），不启动仿真也不反向 Include `sim.launch.py`；与仿真配合时仿真侧必须传 `rviz:=false`，否则会出现两个 RViz。地图入口为 `map_dir`（默认 `data/maps` 下最新目录），同时供重定位与 tomogram 使用；`x/y/z/yaw` 为 map 帧下的重定位初始位姿（map 原点即建图起点，出生点与建图一致时全取 0），由 `bringup/scripts/relocalize_once` 调用 `/localizer/relocalize`。TF 链：`localizer` 发布 `map -> lidar`，`fastlio2` 发布 `lidar -> body`。
+- `nav.launch.py` 的局部规划仅适配 Go2（`local_planner:=true` 默认开启，`local_planner:=false` 只跑全局规划）：`scan_planner` 订阅 `/pct_path` 与 `/fastlio2/world_cloud`，以 `map -> body` 位姿做 B 样条局部优化，输出 `/plan` 与 `/cmd_vel`；`/cmd_vel` 由仿真侧的 `bringup/control_input_adapter` 转成 RL 控制器输入，需要 Go2 处于模式 3。
 - 仿真默认通过 `params_file` 向 Gazebo 传入 `champ_gazebo/config/gazebo.yaml`（`/clock` 发布频率配置为 200 Hz）。
 - 仿真先在 Gazebo 暂停时配置控制器，恢复物理并确认 MID360 IMU 稳定后报告就绪；组合入口在此之后才启动建图。外部 world 需要使用 ODE 物理引擎。
 - 涉及 Gazebo 的测试或仿真联调，应显式隔离 `ROS_DOMAIN_ID` 与 `GAZEBO_MASTER_URI`，并在结束后清理本次启动的仿真进程，不影响其他会话。
+- `scan_planner` 随工作空间一起由 `./build.sh` 编译，无需独立工作空间。仿真与 SLAM 运行后，`ros2 launch scan_planner scan_planner.launch.py` 默认以 TF `map -> body` 取位姿、以 `/fastlio2/world_cloud` 取障碍物；仅跑 FASTLIO2 无 PGO 时传 `frame_id:=lidar`，需要纯 RViz 手点输入时传 `use_tf_pose:=false use_obstacle_cloud:=false`。
 
 ### 测试
 

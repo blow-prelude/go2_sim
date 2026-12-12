@@ -20,6 +20,17 @@ export ONNXRUNTIME_ROOT="$THIRDPARTY_DIR/onnxruntime"
 export CMAKE_PREFIX_PATH="$THIRDPARTY_DIR/libtorch:$THIRDPARTY_DIR/onnxruntime:$CMAKE_PREFIX_PATH"
 export LD_LIBRARY_PATH="$THIRDPARTY_DIR/libtorch/lib:$THIRDPARTY_DIR/onnxruntime/lib:$LD_LIBRARY_PATH"
 
+# PCT planner 的 Python 依赖（CuPy / Open3D / NumPy）由根目录 .venv 提供，使用 uv 管理。
+# 构建时无需激活该环境：pct_planner 的 CMake 会直接引用 .venv 中的解释器。
+if [ ! -x "$SCRIPT_DIR/.venv/bin/python" ]; then
+    echo "[build.sh] 初始化 Python 虚拟环境（uv sync）..."
+    if ! command -v uv >/dev/null 2>&1; then
+        echo "[build.sh] 未找到 uv，请先安装：https://docs.astral.sh/uv/" >&2
+        exit 1
+    fi
+    uv sync --project "$SCRIPT_DIR"
+fi
+
 colcon build --symlink-install --cmake-args \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DROS_EDITION=ROS2 \

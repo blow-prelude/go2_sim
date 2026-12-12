@@ -10,6 +10,7 @@
     "C_Cpp.errorSquiggles": "disabled",
     "conventionalCommits.scopes": [
         "slam",
-        "control"
+        "control",
+        "nav"
     ]
 }

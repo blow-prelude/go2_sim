@@ -29,17 +29,21 @@
   <exec_depend>go2w_control</exec_depend>
   <exec_depend>go2w_description</exec_depend>
   <exec_depend>joint_state_broadcaster</exec_depend>
+  <exec_depend>interface</exec_depend>
   <exec_depend>joint_trajectory_controller</exec_depend>
   <exec_depend>launch</exec_depend>
+  <exec_depend>localizer</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>mid360_simulation</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>pct_planner</exec_depend>
   <exec_depend>pgo</exec_depend>
   <exec_depend>python3-tk</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>rl_quadruped_controller</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>rviz2</exec_depend>
+  <exec_depend>scan_planner</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>

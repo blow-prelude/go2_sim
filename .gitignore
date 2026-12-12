@@ -2,6 +2,9 @@ build/
 install/
 log/
 
+# uv 管理的 Python 虚拟环境（依赖由 pyproject.toml / uv.lock 固定）
+.venv/
+
 **/*cache**
 
 .worktree/
@@ -13,7 +16,11 @@ log/
 rosbag*
 **/*.zip
 **/*.tgz
-3rdparty/libtorch/
-3rdparty/onnxruntime/
+
+# 第三方库源码与安装产物不入库，仅保留说明文档与 colcon 忽略标记（见 3rdparty/README.md）
+3rdparty/*
+!3rdparty/README.md
+!3rdparty/COLCON_IGNORE
+
 **/worlds/
 data/

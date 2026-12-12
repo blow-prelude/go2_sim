@@ -9,9 +9,9 @@ find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 
-install(DIRECTORY launch config urdf maps DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch config urdf DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/activate_sim_controllers scripts/control_input_adapter
-        scripts/ground_truth_tf DESTINATION lib/${PROJECT_NAME})
+        scripts/ground_truth_tf scripts/relocalize_once DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY worlds DESTINATION share/${PROJECT_NAME}
   PATTERN "*.zip" EXCLUDE
 )

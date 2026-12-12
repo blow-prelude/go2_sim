@@ -1,0 +1,81 @@
+"""PCT Planner 启动入口（由 CMake configure_file 生成，请修改 .in 源文件）。
+
+只启动规划节点，不启动 RViz；导航栈的可视化统一由 bringup 的 nav.launch.py 负责。
+"""
+
+import glob
+import os
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+# 编译期固化：工作空间根目录（用于定位 data/maps 与 data/tomogram）。
+WORKSPACE_ROOT = '@PCT_WORKSPACE_ROOT@'
+
+
+def _newest_map() -> str:
+    maps = sorted(glob.glob(os.path.join(WORKSPACE_ROOT, 'data', 'maps', '*', 'map.pcd')))
+    return maps[-1] if maps else ''
+
+
+def _launch_setup(context, *args, **kwargs):
+    pcd = LaunchConfiguration('pcd').perform(context).strip() or _newest_map()
+    if not pcd:
+        raise RuntimeError(
+            '未找到可用点云：请通过 pcd:=/path/to/map.pcd 指定，'
+            f'或先将 PGO 地图保存到 {WORKSPACE_ROOT}/data/maps/<run>/map.pcd')
+    pcd = os.path.abspath(os.path.expanduser(pcd))
+
+    tomogram = LaunchConfiguration('tomogram').perform(context).strip()
+    if tomogram:
+        tomogram = os.path.abspath(os.path.expanduser(tomogram))
+    else:
+        # PGO 地图统一命名为 map.pcd，用上级目录名区分不同建图结果。
+        stem = os.path.splitext(os.path.basename(pcd))[0]
+        run_name = os.path.basename(os.path.dirname(pcd))
+        tomogram = os.path.join(WORKSPACE_ROOT, 'data', 'tomogram', f'{run_name}_{stem}.pickle')
+
+    arguments = [
+        '--pcd', pcd,
+        '--tomogram', tomogram,
+        '--scene', LaunchConfiguration('scene').perform(context),
+        '--frame-id', LaunchConfiguration('frame_id').perform(context),
+    ]
+    if LaunchConfiguration('regen_tomo').perform(context).lower() in ('true', '1'):
+        arguments.append('--regen-tomo')
+
+    return [Node(
+        package='pct_planner',
+        executable='pct_planner_node',
+        arguments=arguments,
+        parameters=[{'use_sim_time': ParameterValue(
+            LaunchConfiguration('use_sim_time'), value_type=bool)}],
+        output='screen',
+    )]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'pcd', default_value='',
+            description='输入点云；为空时使用 data/maps 下最新的 map.pcd'),
+        DeclareLaunchArgument(
+            'tomogram', default_value='',
+            description='tomogram pickle 路径；为空时写入 data/tomogram/<建图目录名>_<pcd 名>.pickle'),
+        DeclareLaunchArgument(
+            'scene', default_value='Go2',
+            description='tomography 场景参数（Go2 / Clinic / Building / Plaza）'),
+        DeclareLaunchArgument(
+            'frame_id', default_value='map',
+            description='点云与路径坐标系'),
+        DeclareLaunchArgument(
+            'regen_tomo', default_value='false',
+            description='强制重新生成 tomogram（修改场景参数后需要）'),
+        DeclareLaunchArgument(
+            'use_sim_time', default_value='false',
+            description='使用 /clock 仿真时间（与仿真联调时置 true）'),
+        OpaqueFunction(function=_launch_setup),
+    ])

@@ -11,14 +11,25 @@ from launch_ros.substitutions import FindPackageShare
 from .launch_utils import after_success, enabled, file_argument
 
 
-def setup(context):
+def lio_actions(context):
     time_params = {'use_sim_time': enabled(context, 'use_sim_time')}
     lio_config = file_argument(context, 'lio_config')
-    actions = [Node(
+    return [Node(
         package='fastlio2', executable='lio_node', namespace='fastlio2', output='screen',
         parameters=[time_params, {'config_path': lio_config, 'imu_acc_scale': 1.0}],
         on_exit=after_success('lio_node'),
     )]
+
+
+def lio_arguments():
+    return [DeclareLaunchArgument('lio_config', default_value=PathJoinSubstitution([
+        FindPackageShare('bringup'), 'config', 'lio_sim.yaml']),
+        description='FASTLIO2 YAML configuration path')]
+
+
+def setup(context):
+    time_params = {'use_sim_time': enabled(context, 'use_sim_time')}
+    actions = lio_actions(context)
     if LaunchConfiguration('mapping_mode').perform(context) == 'pgo':
         pgo_config = file_argument(context, 'pgo_config', default=PathJoinSubstitution([
             FindPackageShare('pgo'), 'config', 'pgo.yaml']))
@@ -40,9 +51,7 @@ def setup(context):
 def arguments():
     return [
         DeclareLaunchArgument('mapping_mode', default_value='lio', choices=['lio', 'pgo']),
-        DeclareLaunchArgument('lio_config', default_value=PathJoinSubstitution([
-            FindPackageShare('bringup'), 'config', 'lio_sim.yaml']),
-            description='FASTLIO2 YAML configuration path'),
+        *lio_arguments(),
         DeclareLaunchArgument('pgo_config', default_value='',
                               description='PGO YAML path (empty: use pgo/config/pgo.yaml)'),
         DeclareLaunchArgument(

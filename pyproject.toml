@@ -1,0 +1,17 @@
+[project]
+name = "go2-sim-ws"
+version = "0.1.0"
+description = "Python runtime for the go2_sim_ws workspace (PCT planner toolchain)."
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    # PCT planner：tomography 依赖 CuPy（按本机 CUDA Toolkit 11.x 选择 cupy-cuda11x），
+    # 点云 I/O 依赖 Open3D，数值计算依赖 NumPy / SciPy。
+    "numpy>=2.0,<2.3",
+    "scipy>=1.11",
+    "open3d==0.19.0",
+    "cupy-cuda11x>=13.0",
+]
+
+[tool.uv]
+# 工作空间本身不是 Python 包，仅用 uv 管理 .venv 与依赖。
+package = false

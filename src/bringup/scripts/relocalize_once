@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Trigger one relocalization on the localizer node with a known initial pose.
+
+nav.launch.py passes the simulation spawn pose (x, y, z, yaw) so the ICP map
+matcher has a good initial guess and the operator does not need to click
+"2D Pose Estimate" in RViz. The values are the body pose in the map frame.
+"""
+
+import argparse
+import time
+
+from interface.srv import Relocalize
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+
+SERVICE = '/localizer/relocalize'
+TIMEOUT = 60.0
+
+
+class RelocalizeOnce(Node):
+    def __init__(self, args):
+        super().__init__('relocalize_once')
+        self.args = args
+
+    def run(self):
+        client = self.create_client(Relocalize, SERVICE)
+        deadline = time.monotonic() + TIMEOUT
+        while not client.wait_for_service(timeout_sec=1.0):
+            if not rclpy.ok():
+                return 1
+            if time.monotonic() > deadline:
+                self.get_logger().error(f'等待 {SERVICE} 超时，重定位未触发')
+                return 1
+            self.get_logger().info(f'等待 {SERVICE} …')
+
+        request = Relocalize.Request()
+        request.pcd_path = self.args.pcd
+        request.x = self.args.x
+        request.y = self.args.y
+        request.z = self.args.z
+        request.yaw = self.args.yaw
+        request.pitch = 0.0
+        request.roll = 0.0
+        future = client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=TIMEOUT)
+        response = future.result() if future.done() else None
+        if response is None:
+            self.get_logger().error(f'{SERVICE} 调用超时')
+            return 1
+        if not response.success:
+            self.get_logger().error(f'重定位失败：{response.message}')
+            return 1
+        self.get_logger().info(
+            '重定位已触发，初始位姿 '
+            f'x={self.args.x:.3f} y={self.args.y:.3f} '
+            f'z={self.args.z:.3f} yaw={self.args.yaw:.3f}')
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pcd', required=True, help='建图点云（map.pcd）')
+    parser.add_argument('--x', type=float, required=True, help='map 帧下机体初始 x')
+    parser.add_argument('--y', type=float, required=True, help='map 帧下机体初始 y')
+    parser.add_argument('--z', type=float, required=True, help='map 帧下机体初始 z')
+    parser.add_argument('--yaw', type=float, required=True, help='map 帧下机体初始 yaw (rad)')
+    args, _ = parser.parse_known_args()
+
+    rclpy.init()
+    node = RelocalizeOnce(args)
+    try:
+        return_code = node.run()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        return_code = 1
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+    raise SystemExit(return_code)
+
+
+if __name__ == '__main__':
+    main()
