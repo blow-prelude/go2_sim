@@ -1,5 +1,162 @@
 <?xml version="1.0"?>
-<robot>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+    <xacro:arg name="controller_config"
+               default="$(find go2_description)/config/ros_control/rl_controller.yaml"/>
+
+    <!-- RL locomotion system. One ros2_control component exposes the joint PD
+         command set plus the IMU and foot-contact sensor states consumed by
+         rl_quadruped_controller. Keep the joint names and order in sync with
+         config/ros_control/rl_controller.yaml. -->
+    <ros2_control name="Go2System" type="system">
+        <hardware>
+            <plugin>go2_gazebo_hardware/Go2GazeboSystem</plugin>
+        </hardware>
+
+        <joint name="lf_hip_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">0.01</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="lf_upper_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">1.27</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="lf_lower_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">-2.7</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+
+        <joint name="rf_hip_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">-0.01</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="rf_upper_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">1.27</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="rf_lower_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">-2.7</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+
+        <joint name="lh_hip_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">0.3</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="lh_upper_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">1.31</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="lh_lower_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">-2.7</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+
+        <joint name="rh_hip_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">-0.3</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="rh_upper_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">1.31</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+        <joint name="rh_lower_leg_joint">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <command_interface name="effort"/>
+            <command_interface name="kp"/>
+            <command_interface name="kd"/>
+            <state_interface name="position"><param name="initial_value">-2.7</param></state_interface>
+            <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+            <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+        </joint>
+
+        <sensor name="imu_sensor">
+            <state_interface name="orientation.w"/>
+            <state_interface name="orientation.x"/>
+            <state_interface name="orientation.y"/>
+            <state_interface name="orientation.z"/>
+            <state_interface name="angular_velocity.x"/>
+            <state_interface name="angular_velocity.y"/>
+            <state_interface name="angular_velocity.z"/>
+            <state_interface name="linear_acceleration.x"/>
+            <state_interface name="linear_acceleration.y"/>
+            <state_interface name="linear_acceleration.z"/>
+        </sensor>
+
+        <sensor name="foot_force">
+            <state_interface name="FL"/>
+            <state_interface name="FR"/>
+            <state_interface name="RL"/>
+            <state_interface name="RR"/>
+        </sensor>
+    </ros2_control>
 
     <gazebo>
       <plugin name="p3d_base_controller" filename="libgazebo_ros_p3d.so">
@@ -18,7 +175,7 @@
 
     <gazebo>
         <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
-        <parameters>$(find go2_description)/config/ros_control/ros_control.yaml</parameters>
+        <parameters>$(arg controller_config)</parameters>
       </plugin>
     </gazebo>
 
@@ -123,6 +280,16 @@
         <self_collide>1</self_collide>
         <kp>10000.0</kp>
         <kd>1.0</kd>
+        <sensor name="FL_foot_contact" type="contact">
+            <always_on>true</always_on>
+            <update_rate>200</update_rate>
+            <contact>
+                <collision>lf_foot_link_collision</collision>
+            </contact>
+        </sensor>
+    </gazebo>
+    <gazebo reference="lf_foot_joint">
+        <disableFixedJointLumping>true</disableFixedJointLumping>
     </gazebo>
 
     <!-- FR leg -->
@@ -148,6 +315,16 @@
         <self_collide>1</self_collide>
         <kp>10000.0</kp>
         <kd>1.0</kd>
+        <sensor name="FR_foot_contact" type="contact">
+            <always_on>true</always_on>
+            <update_rate>200</update_rate>
+            <contact>
+                <collision>rf_foot_link_collision</collision>
+            </contact>
+        </sensor>
+    </gazebo>
+    <gazebo reference="rf_foot_joint">
+        <disableFixedJointLumping>true</disableFixedJointLumping>
     </gazebo>
 
     <!-- RL leg -->
@@ -173,6 +350,16 @@
         <self_collide>1</self_collide>
         <kp>10000.0</kp>
         <kd>1.0</kd>
+        <sensor name="RL_foot_contact" type="contact">
+            <always_on>true</always_on>
+            <update_rate>200</update_rate>
+            <contact>
+                <collision>lh_foot_link_collision</collision>
+            </contact>
+        </sensor>
+    </gazebo>
+    <gazebo reference="lh_foot_joint">
+        <disableFixedJointLumping>true</disableFixedJointLumping>
     </gazebo>
 
     <!-- RR leg -->
@@ -198,6 +385,16 @@
         <self_collide>1</self_collide>
         <kp>10000.0</kp>
         <kd>1.0</kd>
+        <sensor name="RR_foot_contact" type="contact">
+            <always_on>true</always_on>
+            <update_rate>200</update_rate>
+            <contact>
+                <collision>rh_foot_link_collision</collision>
+            </contact>
+        </sensor>
+    </gazebo>
+    <gazebo reference="rh_foot_joint">
+        <disableFixedJointLumping>true</disableFixedJointLumping>
     </gazebo>
 
 </robot>

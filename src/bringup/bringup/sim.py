@@ -13,8 +13,11 @@ from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from scripts import GazeboRosPaths
+
+import xacro
 
 from .launch_utils import after_success, enabled, file_argument, share
 
@@ -99,16 +102,33 @@ def setup(context, *, on_ready=(), default_rviz_config=None):
     description = share('bringup') / 'urdf' / f'{model}_mid360.urdf.xacro'
     config = share(f'{model}_config') / 'config'
     links = config / 'links/links.yaml'
+    champ = []
+    launch_extras = []
     if model == 'go2':
-        controller_params = share('go2_description') / 'config/ros_control/ros_control.yaml'
-        base = 'base_link'
+        # Go2 runs the RL locomotion stack: one ros2_control system in Gazebo,
+        # joint state broadcasting, the policy controller and a ground-truth TF
+        # source for standalone RViz. CHAMP is not started for this model.
+        controller_params = share('go2_description') / 'config/ros_control/rl_controller.yaml'
         height = '0.45'
-        controllers = ['joint_states_controller', 'joint_group_effort_controller']
-        # Preserve the Gazebo foot contacts consumed by the Go2 CHAMP estimator.
-        after_activation.append(Node(
-            package='champ_gazebo', executable='contact_sensor', output='screen',
-            parameters=[time_params, str(links)],
+        controllers = ['joint_state_broadcaster', 'rl_quadruped_controller']
+        robot_description = xacro.process_file(
+            str(description), mappings={'controller_config': str(controller_params)}).toxml()
+        launch_extras.append(Node(
+            package='robot_state_publisher', executable='robot_state_publisher', output='screen',
+            parameters=[time_params, {
+                'robot_description': ParameterValue(robot_description, value_type=str),
+                'publish_frequency': 200.0,
+            }],
         ))
+        launch_extras.extend([
+            Node(package='bringup', executable='ground_truth_tf', output='screen',
+                 parameters=[time_params]),
+            Node(package='bringup', executable='control_input_adapter', output='screen',
+                 parameters=[time_params, {
+                     'autostart': ParameterValue(
+                         LaunchConfiguration('rl_autostart'), value_type=bool),
+                 }]),
+        ])
     else:
         controller_params = share('go2w_description') / 'config/joint_controller.yaml'
         base = 'base'
@@ -118,6 +138,17 @@ def setup(context, *, on_ready=(), default_rviz_config=None):
         # The existing high-level publisher is a Tk GUI; headless control uses its ROS topics.
         if gui:
             after_activation.append(_include('go2w_control', 'high_level_publisher.launch.py'))
+        champ = [GroupAction([_include(
+            'champ_bringup', 'bringup.launch.py', robot_name=model,
+            description_path=str(description),
+            base_link_frame=base, use_sim_time=str(use_sim_time).lower(), gazebo='true',
+            rviz='false',
+            joints_map_path=str(config / 'joints/joints.yaml'),
+            links_map_path=str(links),
+            gait_config_path=str(config / 'gait/gait.yaml'),
+            joint_controller_topic='joint_group_effort_controller/joint_trajectory',
+            publish_joint_states='false', publish_foot_contacts='false', close_loop_odom='true',
+        )])]
 
     pose = {}
     for axis in ('x', 'y', 'z', 'heading'):
@@ -135,15 +166,6 @@ def setup(context, *, on_ready=(), default_rviz_config=None):
         _include('gazebo_ros', 'gazebo.launch.py', world=world, params_file=gazebo_params,
                  gui=str(gui).lower(), pause='true', server='true', server_required='true'),
     ])
-    champ = GroupAction([_include(
-        'champ_bringup', 'bringup.launch.py', robot_name=model, description_path=str(description),
-        base_link_frame=base, use_sim_time=str(use_sim_time).lower(), gazebo='true', rviz='false',
-        joints_map_path=str(config / 'joints/joints.yaml'),
-        links_map_path=str(links),
-        gait_config_path=str(config / 'gait/gait.yaml'),
-        joint_controller_topic='joint_group_effort_controller/joint_trajectory',
-        publish_joint_states='false', publish_foot_contacts='false', close_loop_odom='true',
-    )])
     spawn = Node(
         package='gazebo_ros', executable='spawn_entity.py', output='screen',
         arguments=['-entity', model, '-topic', '/robot_description', '-timeout', '60',
@@ -173,7 +195,7 @@ def setup(context, *, on_ready=(), default_rviz_config=None):
         RegisterEventHandler(OnProcessExit(
             target_action=spawn,
             on_exit=after_success('spawn_entity.py', spawner, watchdog=spawn_watchdog))),
-        gazebo, champ, spawn, spawn_watchdog,
+        gazebo, *champ, spawn, spawn_watchdog, *launch_extras,
     ]
 
 
@@ -198,4 +220,6 @@ def arguments():
                               description='Spawn height in metres (auto: 0.45 Go2, 0.56 Go2w)'),
         DeclareLaunchArgument('world_init_heading', default_value='0.0',
                               description='Yaw in radians'),
+        DeclareLaunchArgument('rl_autostart', default_value='true', choices=['true', 'false'],
+                              description='Automatically stand up and enter RL (Go2 only)'),
     ]

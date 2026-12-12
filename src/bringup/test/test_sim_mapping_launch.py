@@ -180,34 +180,110 @@ def test_gazebo_params_file_can_be_overridden(entry, tmp_path):
     assert as_string(dict(gazebo.launch_arguments).get('params_file', ''), context) == str(config)
 
 
-@pytest.mark.parametrize('model,base,controllers', [
-    ('go2', 'base_link', ['joint_states_controller', 'joint_group_effort_controller']),
-    ('go2w', 'base', ['joint_state_broadcaster', 'joint_group_effort_controller',
-                      'joint_group_velocity_controller']),
-])
-def test_model_description_and_controllers(entry, model, base, controllers):
-    context, actions = launch_actions(entry, model=model, gui='false', rviz='false')
+def included_launch_names(actions, context):
+    groups = [action for group in actions if isinstance(group, GroupAction)
+              for action in group.get_sub_entities()]
+    names = set()
+    for action in [*actions, *groups]:
+        if isinstance(action, IncludeLaunchDescription):
+            source = action.launch_description_source
+            source.get_launch_description(context)
+            names.add(Path(source.location).name)
+    return names
+
+
+def test_go2_uses_rl_control_chain(entry):
+    context, actions = launch_actions(entry, model='go2', gui='false', rviz='false')
+    assert 'bringup.launch.py' not in included_launch_names(actions, context)
+    executables = {action.node_executable for action in actions if isinstance(action, Node)}
+    assert {'robot_state_publisher', 'ground_truth_tf', 'control_input_adapter'} <= executables
+
+    spawn = process(actions, 'spawn_entity.py')
+    deferred = on_exit(actions, spawn, context, 0)
+    spawner = process(deferred, 'spawner')
+    spawner_args = [as_string(part, context) for part in spawner.cmd[1:]]
+    assert {'joint_state_broadcaster', 'rl_quadruped_controller'} <= set(spawner_args)
+    assert 'joint_group_effort_controller' not in spawner_args
+    config_path = Path(spawner_args[spawner_args.index('--param-file') + 1])
+    assert config_path.name == 'rl_controller.yaml'
+    config = yaml.safe_load(config_path.read_text())
+    manager = config['controller_manager']['ros__parameters']
+    assert manager['update_rate'] == 200
+    assert {'joint_state_broadcaster', 'rl_quadruped_controller'} <= manager.keys()
+    controller = config['rl_quadruped_controller']['ros__parameters']
+    assert controller['base_name'] == 'base_link'
+    assert controller['imu_name'] == 'imu_sensor'
+    assert controller['feet_names'] == ['lf_foot_link', 'rf_foot_link',
+                                        'lh_foot_link', 'rh_foot_link']
+    assert len(controller['joints']) == 12 and controller['joints'][0] == 'lf_hip_joint'
+    assert controller['command_interfaces'] == ['effort', 'position', 'velocity', 'kp', 'kd']
+
+    description = xacro.process_file(
+        str(Path(get_package_share_directory('bringup')) / 'urdf/go2_mid360.urdf.xacro'),
+        mappings={'controller_config': str(config_path)}).toxml()
+    # gazebo_ros2_control injects the URDF as one --param override rule; the
+    # rcl parser treats commas and colon-space as rule separators.
+    assert ',' not in description and ': ' not in description
+    robot = ET.fromstring(description)
+    assert robot.get('name') == 'go2'
+    links = {link.get('name') for link in robot.findall('link')}
+    assert {'base_link', 'mid360_mount', 'livox', 'livox_imu',
+            'lf_foot_link', 'rf_foot_link', 'lh_foot_link', 'rh_foot_link'} <= links
+    system, = robot.findall('ros2_control')
+    assert system.get('name') == 'Go2System'
+    assert system.findtext('hardware/plugin') == 'go2_gazebo_hardware/Go2GazeboSystem'
+    joints = {joint.get('name'): joint for joint in system.findall('joint')}
+    assert len(joints) == 12
+    for joint in joints.values():
+        assert {item.get('name') for item in joint.findall('command_interface')} == {
+            'position', 'velocity', 'effort', 'kp', 'kd'}
+        assert {item.get('name') for item in joint.findall('state_interface')} == {
+            'position', 'velocity', 'effort'}
+    sensors = {sensor.get('name'): sensor for sensor in system.findall('sensor')}
+    assert set(sensors) == {'imu_sensor', 'foot_force'}
+    assert {item.get('name') for item in sensors['foot_force'].findall('state_interface')} == {
+        'FL', 'FR', 'RL', 'RR'}
+    for leg, leg_name in {'lf': 'FL', 'rf': 'FR', 'lh': 'RL', 'rh': 'RR'}.items():
+        contact = robot.find(f'gazebo[@reference="{leg}_foot_link"]/sensor[@type="contact"]')
+        assert contact is not None and contact.get('name') == f'{leg_name}_foot_contact'
+        assert robot.find(
+            f'gazebo[@reference="{leg}_foot_joint"]/disableFixedJointLumping') is not None
+    plugin = robot.find('./gazebo/plugin[@filename="libgazebo_ros2_control.so"]')
+    assert Path(plugin.findtext('parameters')).resolve() == config_path.resolve()
+
+    with pytest.raises(RuntimeError, match='spawn'):
+        on_exit(actions, spawn, context, 2)
+    configured = on_exit(actions, spawner, context, 0)
+    ready = on_exit(actions, process(configured, 'activate_sim_controllers'), context, 0)
+    assert not any(action.node_executable == 'contact_sensor'
+                   for action in ready if isinstance(action, Node))
+
+
+def test_go2w_keeps_champ_control_chain(entry):
+    context, actions = launch_actions(entry, model='go2w', gui='false', rviz='false')
     champ = include_in(actions, 'bringup.launch.py', context)
     args = {name: as_string(value, context) for name, value in champ.launch_arguments}
-    assert args['base_link_frame'] == base
+    assert args['base_link_frame'] == 'base'
     assert args['rviz'] == 'false'
     assert args['use_sim_time'] == 'true'
     for name in ('joints_map_path', 'links_map_path', 'gait_config_path'):
         assert Path(args[name]).is_file()
 
+    controllers = ['joint_state_broadcaster', 'joint_group_effort_controller',
+                   'joint_group_velocity_controller']
     robot = ET.fromstring(xacro.process_file(args['description_path']).toxml())
-    assert robot.get('name') == model
+    assert robot.get('name') == 'go2w'
     links = {link.get('name'): link for link in robot.findall('link')}
-    assert {base, 'mid360_mount', 'livox', 'livox_imu'} <= links.keys()
+    assert {'base', 'mid360_mount', 'livox', 'livox_imu'} <= links.keys()
     # Neither reference in the independent SLAM TF chain is a robot link.
     assert {'lidar', 'body'}.isdisjoint(links)
     for link_name in ('mid360_mount', 'livox'):
         assert links[link_name].find('inertial') is None
         assert links[link_name].find('collision') is None
-    assert fixed_chain_xyz(robot, base, 'mid360_mount') == pytest.approx([0.221, 0.0, 0.0928])
-    assert fixed_chain_xyz(robot, base, 'livox') == pytest.approx([0.221, 0.0, 0.1418])
+    assert fixed_chain_xyz(robot, 'base', 'mid360_mount') == pytest.approx([0.221, 0.0, 0.0928])
+    assert fixed_chain_xyz(robot, 'base', 'livox') == pytest.approx([0.221, 0.0, 0.1418])
     ray, = robot.findall('.//sensor[@name="livox"]')
-    assert float(ray.findtext('update_rate')) == (5 if model == 'go2' else 10)
+    assert float(ray.findtext('update_rate')) == 10
     plugin = ray.find('plugin[@filename="libmid360_plugin.so"]')
     assert int(plugin.findtext('samples')) == 4000
     assert int(plugin.findtext('downsample')) == 1
@@ -233,9 +309,8 @@ def test_model_description_and_controllers(entry, model, base, controllers):
         on_exit(actions, spawn, context, 2)
     configured = on_exit(actions, spawner, context, 0)
     ready = on_exit(actions, process(configured, 'activate_sim_controllers'), context, 0)
-    contacts = [action for action in ready if isinstance(action, Node)
-                and action.node_executable == 'contact_sensor']
-    assert len(contacts) == (model == 'go2')
+    assert not any(action.node_executable == 'contact_sensor'
+                   for action in ready if isinstance(action, Node))
 
 
 @pytest.mark.parametrize('acceleration,angular_rate', [(0.0, 0.0), (9.81, 1.0)])

@@ -1,0 +1,11 @@
+<library path="go2_gazebo_hardware_plugins">
+  <class
+    name="go2_gazebo_hardware/Go2GazeboSystem"
+    type="go2_gazebo_hardware::Go2GazeboSystem"
+    base_class_type="gazebo_ros2_control::GazeboSystemInterface">
+    <description>
+      Gazebo Classic system interface for the Go2 RL controller: kp/kd/position/velocity/effort
+      commands plus IMU and foot contact sensor states.
+    </description>
+  </class>
+</library>

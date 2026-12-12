@@ -8,7 +8,7 @@
 ## 1. 项目定位与阶段目标
 
 - **目标**：完成 **Unitree Go2**（足式）与 **Unitree Go2w**（轮足式）的建图（SLAM）与导航系统开发，支持多种算法方案的横向对比与验证，覆盖**仿真验证**与**真机部署**两条链路。
-- **当前阶段**：聚焦**仿真阶段**（Ubuntu 22.04 / ROS 2 Humble / Gazebo Classic 11），优先打通 Go2 / Go2w 仿真与建图闭环，随后逐步扩展多套 SLAM、定位与导航算法，并保持算法层与平台解耦以平滑迁移真机。
+- **当前阶段**：聚焦**仿真阶段**（Ubuntu 22.04 / ROS 2 Humble / Gazebo Classic 11），已打通 Go2 强化学习运动控制与 Go2w/CHAMP 仿真链路，优先完成 Go2 / Go2w 仿真与建图闭环，随后逐步扩展多套 SLAM、定位与导航算法，并保持算法层与平台解耦以平滑迁移真机。
 
 ---
 
@@ -21,10 +21,13 @@
 1. **平台适配层（仿真 / 驱动）** — `src/sim/`、`src/driver/`
    - 负责机器人模型、运动控制、传感器仿真插件或真机硬件驱动。
    - 对外暴露标准 ROS 2 接口（Topic / Service / Action / TF），不感知上层具体使用哪种 SLAM 或导航算法。
-2. **算法层（SLAM / 定位 / 导航）** — `src/slam/`（及后续 `src/nav/` 等）
+2. **运动控制层（RL 步态）** — `src/control/`
+   - `rl_quadruped_controller` 负责策略推理、FSM 与关节 PD 命令；`controller_common` / `control_input_msgs` 提供公共状态与输入消息。
+   - 只依赖 `ros2_control` 关节/IMU/传感器接口和标准速度、模式输入，不硬编码 Gazebo、特定机型驱动或导航实现。
+3. **算法层（SLAM / 定位 / 导航）** — `src/slam/`（及后续 `src/nav/` 等）
    - 负责建图、状态估计、重定位、路径规划与运动决策等核心算法。
    - 只依赖标准传感器与里程计接口，不硬编码特定仿真器、特定机型或真机驱动内部细节。
-3. **系统集成层（编排与配置）** — `src/bringup/`
+4. **系统集成层（编排与配置）** — `src/bringup/`
    - 负责统一启动入口、机型切换（`go2` / `go2w`）、运行环境切换（仿真 / 真机）、算法方案切换、参数装配、话题重映射与场景资源管理。
    - 仿真与真机差异（如 `use_sim_time`、IMU 单位尺度、外参、话题名）统一收敛在适配层与 `bringup` 配置边界，不侵入算法核心。
 
@@ -46,11 +49,14 @@
 
 | 路径 | 层级 / 职责 | 说明 |
 | --- | --- | --- |
-| `build.sh` | 构建入口 | 加载 ROS 2 Humble，注入本地 GTSAM 4.3 / Sophus 路径并执行 `colcon build --symlink-install` |
+| `build.sh` | 构建入口 | 加载 ROS 2 Humble，注入本地 GTSAM 4.3 / Sophus / LibTorch / ONNX Runtime 路径并执行 `colcon build --symlink-install` |
+| `3rdparty/` | 本地推理运行时 | `libtorch`（2.5.0 CPU C++11 ABI）与 `onnxruntime`（1.23.2），不入库 |
 | `src/bringup/` | 系统集成层 | `bringup` 包：统一 launch、配置、地图、RViz 与 Gazebo 世界资源（`worlds/` 含可用房间模型 |
+| `src/control/` | 运动控制层 | `control_input_msgs`、`controller_common`、`rl_quadruped_controller`（ONNX/TorchScript 策略与 FSM） |
 | `src/driver/livox_ros_driver2/` | 驱动与消息层 | Livox 真机驱动及 `CustomMsg` / `CustomPoint` 消息定义 |
+| `src/sim/go2_gazebo_hardware/` | 仿真平台层 | Go2 的 Gazebo Classic `ros2_control` 硬件插件：关节 PD、IMU、足端接触力 |
 | `src/sim/mid360_simulation/` | 仿真传感层 | Livox Mid-360 Gazebo 射线仿真插件与 `mid360.xacro` 宏 |
-| `src/sim/unitree-ros2/` | 仿真平台层 | `champ`（步态控制）、`champ_teleop`、`go2w_control`、`go2_description` / `go2w_description`、`go2_config` / `go2w_config` |
+| `src/sim/unitree-ros2/` | 仿真平台层 | `champ`（Go2w 步态控制）、`champ_teleop`、`go2w_control`、`go2_description` / `go2w_description`、`go2_config` / `go2w_config` |
 | `src/slam/FASTLIO2_ROS2/` | SLAM 算法层 | `fastlio2`（前端 LIO）、`pgo`（GTSAM 位姿图回环）、`localizer`（重定位）、`hba`（离线优化）、`interface`（服务接口） |
 
 ---
@@ -59,13 +65,21 @@
 
 - **双机型差异（Go2 vs Go2w）**
   - Go2 机身根坐标系为 `base_link`（含 `trunk`），Go2w 为 `base`（含 `body`）；两者的控制器集合、控制入口和仿真出生高度不同，切换机型须成套切换描述、坐标系与控制配置。
+  - Go2 使用 RL 链路：`go2_gazebo_hardware/Go2GazeboSystem` + `joint_state_broadcaster` + `rl_quadruped_controller`（`moe_cts_77k` ONNX 策略），不启动 CHAMP；Go2w 保持 CHAMP + `joint_group_effort_controller` / `joint_group_velocity_controller` 原链路。
   - Go2 / Go2w 裸描述不依赖 Mid-360；`bringup/urdf/` 中的 `go2_mid360.urdf.xacro`、`go2w_mid360.urdf.xacro` 分别组合机型和雷达宏，挂载不添加质量或碰撞体。
+- **Go2 RL 控制接口**
+  - 硬件插件导出 12 关节 `position/velocity/effort/kp/kd` 命令与 `position/velocity/effort` 状态，以及 `imu_sensor`、`foot_force` 传感器状态；`write()` 内按 `tau = tau_ff + kp(q_des - q) + kd(dq_des - dq)` 计算力矩并限幅。
+  - 控制器配置固定在 `go2_description/config/ros_control/rl_controller.yaml`；`controller_manager.update_rate` 必须与控制器 `update_rate` 同为 200 Hz，配合 `decimation: 4` 保持 50 Hz 推理契约。
+  - 策略输入为 `control_input_msgs/Inputs`：`/cmd_vel` 与 `/go2/control_mode` 由 `bringup/control_input_adapter` 转换；`1` passive、`2` fixed down/stand、`3` RL。仿真默认 `rl_autostart:=true` 自动执行 `2 -> 2 -> 3` 起立序列。
+  - `robot_description_topic` 默认 `/robot_description`；`go2_description` 必须保留 `moe_cts_77k/{config.yaml,policy.onnx}`。
+  - `gazebo_ros2_control` 会把 URDF 作为单条 `--param robot_description:=...` 规则注入 `rcl`；URDF 文本中禁止出现英文逗号 `,` 或冒号加空格 `: `，否则 `rcl_parse_arguments` 失败。`test_sim_mapping_launch.py` 对此有回归断言。
 - **传感器与 SLAM 接口注意点**
   - 上层 Xacro 的 Mid-360 频率为 Go2 10 Hz、Go2w 10 Hz；两者均为每帧 20000 个射线采样、降采样因子 5、最大量程 30 m、测距高斯噪声标准差 0.01 m。
   - Mid-360 仿真发布 `/livox/lidar`（`livox_ros_driver2/msg/CustomMsg`，不发布 `PointCloud2`）和 `/livox/imu`（`sensor_msgs/msg/Imu`）。点云使用仿真快照时间，各点的 `offset_time` 为 0。`bringup` 的 SLAM 入口向 FASTLIO2 传入 `imu_acc_scale=1.0`（m/s²），FASTLIO2 原入口仍默认 10。
   - Mid-360 雷达与内置 IMU 外参：URDF 中 `livox -> livox_imu` 平移为 `[0.011, 0.02329, -0.04412]`，对应 FASTLIO2 配置的 `t_il` 为反向 `[-0.011, -0.02329, 0.04412]`，`r_il` 为单位阵。
 - **TF 边界**
   - 严格遵守单发布者原则：同一 child frame 不能由 CHAMP 里程计链与 SLAM 估计链同时发布。统一启动中 SLAM 使用 `[map ->] lidar -> body`；Go2w 封装将物理机身、原装雷达的 TF 改为 `go2w_body`、`go2w_lidar`（旧入口保持原帧名）。
+  - Go2 RL 独立仿真由 `gazebo_ros_p3d` 的 `/odom/ground_truth` 经 `bringup/ground_truth_tf` 发布 `odom -> base_link`；该树与 SLAM 的 `lidar -> body` 树互不连接，建图时不要重复发布 `map`/`odom` 链路。
 
 ---
 
@@ -84,6 +98,8 @@
 ```
 
 > **第三方动态库注意**：本机 GTSAM 4.3 安装于 `/home/ww/program/3rdparty/gtsam/install`（Sophus 位于 `/home/ww/program/3rdparty/Sophus/install`）。运行依赖 GTSAM 的节点（如 `pgo`）前，需确保 `/home/ww/program/3rdparty/gtsam/install/lib` 位于 `LD_LIBRARY_PATH` 前列，避免误加载系统 `/usr/local/lib` 中的旧版库。
+>
+> **RL 推理运行时**：`3rdparty/libtorch`（2.5.0 CPU C++11 ABI）与 `3rdparty/onnxruntime`（1.23.2）由 `build.sh` 注入 `Torch_DIR`、`ONNXRUNTIME_ROOT`、`CMAKE_PREFIX_PATH` 与 `LD_LIBRARY_PATH`；RL 控制器与检查程序带工作空间内 RPATH。缺失时先按 README 下载，再编译 `rl_quadruped_controller`。
 
 ### 快速开始
 
@@ -101,11 +117,25 @@ ros2 launch bringup sim.launch.py gui:=false rviz:=false
 ros2 launch bringup slam.launch.py
 ```
 
+- Go2 默认 `rl_autostart:=true`，在物理恢复后自动执行 `mode 2 -> 2 -> 3`，约 5.6 s 进入 RL 并站立；需要手动模式时传 `rl_autostart:=false`，再用 `/go2/control_mode` 切换。
+- Go2 速度控制仍使用 `/cmd_vel`；`bringup/control_input_adapter` 负责转换为 `/control_input`。Go2w 仍由 `go2w_control` / CHAMP 链路控制。
 - Gazebo 场景入口放在 `src/bringup/worlds/<场景名>/<文件>.world`，`bringup` 只导出 `${prefix}/worlds`；子目录中的模型用相对于该根的 `model://<场景名>/...` URI，避免同名模型串用。
 - `sim.launch.py` 负责 Gazebo、机器人、控制器、传感器与 RViz；`slam.launch.py` 只负责 FASTLIO2 和可选 PGO。独立仿真默认显示机器人；组合入口使用 LIO/PGO 建图视图，显示 `/fastlio2/body_cloud` 与 `/fastlio2/world_cloud`。分开运行时可通过 `rviz_config:="$(ros2 pkg prefix --share fastlio2)/rviz/fastlio2.rviz"` 为仿真入口选择 LIO 点云视图。
-- 仿真默认通过 `params_file` 向 Gazebo 传入 `champ_gazebo/config/gazebo.yaml`（`/clock` 发布频率配置为 200 Hz），避免默认 10 Hz 使 CHAMP 步态相位跳变。
+- 仿真默认通过 `params_file` 向 Gazebo 传入 `champ_gazebo/config/gazebo.yaml`（`/clock` 发布频率配置为 200 Hz）。
 - 仿真先在 Gazebo 暂停时配置控制器，恢复物理并确认 MID360 IMU 稳定后报告就绪；组合入口在此之后才启动建图。外部 world 需要使用 ODE 物理引擎。
 - 涉及 Gazebo 的测试或仿真联调，应显式隔离 `ROS_DOMAIN_ID` 与 `GAZEBO_MASTER_URI`，并在结束后清理本次启动的仿真进程，不影响其他会话。
+
+### 测试
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+python3 -m pytest -q src/bringup/test/test_sim_mapping_launch.py
+ros2 run rl_quadruped_controller onnx_policy_contract_check \
+  "$(ros2 pkg prefix --share go2_description)/config/moe_cts_77k"
+```
+
+策略契约检查不启动 ROS 节点、DDS、Gazebo 或电机，适合每次修改控制器或策略配置后先单独运行。
 
 ---
 

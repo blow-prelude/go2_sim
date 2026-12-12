@@ -19,7 +19,8 @@ def test_exports_one_model_search_root():
 
 def test_world_entries_live_directly_in_their_scene_directory():
     entries = {path.relative_to(WORLDS).as_posix() for path in WORLDS.rglob('*.world')}
-    assert {'indoor/indoor.world', 'dynamic_world/dynamic_world.world', 'factory/factory.world',
+    assert {'indoor/indoor.world', 'building/building.world',
+            'dynamic_world/dynamic_world.world', 'factory/factory.world',
             'experiment_rooms/room1.world', 'experiment_rooms/room2_dynamic.world',
             'hospital/hospital.world'} <= entries
     assert all(len(Path(entry).parts) == 2 for entry in entries)
@@ -70,7 +71,8 @@ def test_office_uses_one_millisecond_physics_steps():
     assert float(physics.findtext('real_time_update_rate')) == pytest.approx(1000.0)
 
 
-@pytest.mark.parametrize('world', ['factory/factory.world', 'office/service.world'])
+@pytest.mark.parametrize('world', ['building/building.world', 'factory/factory.world',
+                                   'office/service.world'])
 def test_world_model_resources_exist(world):
     entry = WORLDS / world
     if world == 'office/service.world' and not entry.is_file():

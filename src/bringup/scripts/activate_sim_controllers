@@ -20,6 +20,7 @@ class StationaryImu:
         self.first_stamp = None
         self.last_stamp = None
         self.samples = []
+        self.last_stats = None
 
     def observe(self, imu):
         acc = imu.linear_acceleration
@@ -41,6 +42,7 @@ class StationaryImu:
         mean_acc = tuple(sum(axis) / count for axis in zip(*(a for a, _ in self.samples)))
         acc_variance = sum(math.dist(a, mean_acc)**2 for a, _ in self.samples) / count
         mean_gyro_squared = sum(g for _, g in self.samples) / count
+        self.last_stats = (count, math.hypot(*mean_acc), acc_variance, mean_gyro_squared)
         self.samples.clear()
         return (abs(math.hypot(*mean_acc) - 9.81) <= 0.5
                 and acc_variance <= 5.0**2 and mean_gyro_squared <= 0.2**2)
@@ -60,7 +62,9 @@ def _wait_until_stationary(node):
     while not ready and time.monotonic() < deadline and rclpy.ok():
         rclpy.spin_once(node, timeout_sec=0.1)
     if not ready:
-        raise RuntimeError('Robot did not settle: no steady /livox/imu window after activation')
+        raise RuntimeError(
+            'Robot did not settle: no steady /livox/imu window after activation '
+            f'(last window count/mean_acc/var/mean_gyro_sq={window.last_stats})')
 
 
 def main():

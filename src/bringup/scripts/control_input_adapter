@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Convert /cmd_vel and /go2/control_mode into the RL controller Inputs message.
+
+The RL controller keeps a mode latched only while /go2/control_mode is being
+published, so operators enter PASSIVE -> FIXEDDOWN -> FIXEDSTAND -> RL with
+repeated publications, exactly as in the upstream controller.
+"""
+
+import math
+import time
+
+from control_input_msgs.msg import Inputs
+from geometry_msgs.msg import Twist
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from std_msgs.msg import Int32
+
+
+class ControlInputAdapter(Node):
+    def __init__(self):
+        super().__init__('control_input_adapter')
+        self.command_timeout = self.declare_parameter('command_timeout', 0.5).value
+        self.mode_timeout = self.declare_parameter('mode_timeout', 0.1).value
+        self.autostart = self.declare_parameter('autostart', True).value
+        self.max_vx = self.declare_parameter('max_vx', 0.75).value
+        self.max_vy = self.declare_parameter('max_vy', 0.25).value
+        self.max_yaw_rate = self.declare_parameter('max_yaw_rate', 1.0).value
+        self.velocity = (0.0, 0.0, 0.0)
+        self.last_velocity = float('-inf')
+        self.mode = 0
+        self.last_mode = float('-inf')
+        self.autostart_begin = None
+        self.autostart_stage = -1
+        self.publisher = self.create_publisher(Inputs, '/control_input', 10)
+        self.create_subscription(Twist, '/cmd_vel', self.on_command, 10)
+        self.create_subscription(Int32, '/go2/control_mode', self.on_mode, 10)
+        self.create_timer(0.02, self.publish)
+        self.get_logger().info(
+            'RL inputs: /cmd_vel plus /go2/control_mode (1 passive, 2 down/stand, 3 RL)')
+
+    def autostart_mode(self):
+        # Stand up and enter RL without operator input. Simulation time keeps the
+        # sequence paused until the physics is resumed by the activation helper.
+        if not self.autostart:
+            return
+        now = self.get_clock().now()
+        if self.autostart_begin is None:
+            self.autostart_begin = now
+        elapsed = (now - self.autostart_begin).nanoseconds / 1e9
+        stages = ((1.0, 1.6, 2), (3.0, 3.6, 2), (5.0, 5.6, 3))
+        for stage, (begin, end, mode) in enumerate(stages):
+            if begin <= elapsed < end:
+                if self.autostart_stage != stage:
+                    self.autostart_stage = stage
+                    self.get_logger().info(f'Autostart control mode {mode}')
+                self.mode = mode
+                self.last_mode = time.monotonic()
+                return
+        if elapsed >= stages[-1][1] and self.autostart_stage >= 0:
+            self.autostart_stage = -2
+            self.get_logger().info('Autostart complete')
+
+    def on_command(self, msg):
+        values = (msg.linear.x, msg.linear.y, msg.angular.z)
+        if not all(math.isfinite(value) for value in values):
+            self.velocity = (0.0, 0.0, 0.0)
+            self.last_velocity = float('-inf')
+            return
+        self.velocity = (
+            max(-self.max_vx, min(self.max_vx, msg.linear.x)),
+            max(-self.max_vy, min(self.max_vy, msg.linear.y)),
+            max(-self.max_yaw_rate, min(self.max_yaw_rate, msg.angular.z)),
+        )
+        self.last_velocity = time.monotonic()
+
+    def on_mode(self, msg):
+        if msg.data not in (1, 2, 3):
+            self.get_logger().warning(f'Ignoring unsupported control mode {msg.data}')
+            return
+        self.autostart = False
+        self.mode = msg.data
+        self.last_mode = time.monotonic()
+
+    def publish(self):
+        self.autostart_mode()
+        now = time.monotonic()
+        if now - self.last_velocity > self.command_timeout:
+            vx, vy, yaw = 0.0, 0.0, 0.0
+        else:
+            vx, vy, yaw = self.velocity
+
+        msg = Inputs()
+        msg.ly = float(vx)
+        msg.lx = float(-vy)
+        msg.rx = float(-yaw)
+        msg.command = self.mode if now - self.last_mode < self.mode_timeout else 0
+        self.publisher.publish(msg)
+
+
+def main():
+    rclpy.init()
+    node = ControlInputAdapter()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

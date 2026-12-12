@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Publish odom -> base_link from Gazebo ground-truth odometry for the RL Go2 chain."""
+
+import math
+
+import rclpy
+from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import Odometry
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from tf2_ros import TransformBroadcaster
+
+
+class GroundTruthTf(Node):
+    def __init__(self):
+        super().__init__('ground_truth_tf')
+        self.odom_topic = self.declare_parameter(
+            'odom_topic', '/odom/ground_truth').value
+        self.parent_frame = self.declare_parameter('parent_frame', 'odom').value
+        self.child_frame = self.declare_parameter('child_frame', 'base_link').value
+        self.broadcaster = TransformBroadcaster(self)
+        self.create_subscription(
+            Odometry, self.odom_topic, self.on_odometry, qos_profile_sensor_data)
+        self.get_logger().info(
+            f'Ground-truth TF: {self.odom_topic} -> {self.parent_frame} -> {self.child_frame}')
+
+    def on_odometry(self, msg):
+        pose = msg.pose.pose
+        values = (pose.position.x, pose.position.y, pose.position.z,
+                  pose.orientation.x, pose.orientation.y, pose.orientation.z,
+                  pose.orientation.w)
+        if not all(math.isfinite(value) for value in values):
+            return
+
+        transform = TransformStamped()
+        transform.header.stamp = msg.header.stamp
+        transform.header.frame_id = self.parent_frame
+        transform.child_frame_id = self.child_frame
+        transform.transform.translation.x = pose.position.x
+        transform.transform.translation.y = pose.position.y
+        transform.transform.translation.z = pose.position.z
+        transform.transform.rotation = pose.orientation
+        self.broadcaster.sendTransform(transform)
+
+
+def main():
+    rclpy.init()
+    node = GroundTruthTf()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
