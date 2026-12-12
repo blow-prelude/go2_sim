@@ -15,5 +15,5 @@ rosbag*
 **/*.tgz
 3rdparty/libtorch/
 3rdparty/onnxruntime/
-**/maps/
 **/worlds/
+data/

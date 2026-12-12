@@ -9,6 +9,7 @@
     "C_Cpp.autocomplete": "disabled",
     "C_Cpp.errorSquiggles": "disabled",
     "conventionalCommits.scopes": [
-        "slam"
+        "slam",
+        "control"
     ]
 }

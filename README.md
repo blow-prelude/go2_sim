@@ -131,7 +131,7 @@ ros2 launch bringup slam.launch.py mapping_mode:=lio
 保存 3D 点云地图需在启动时启用 PGO（`mapping_mode:=pgo`），建图完成后确保目标目录已存在，再调用 `/pgo/save_maps` 服务：
 
 ```bash
-map_dir=$(mktemp -d "src/bringup/maps/office_pgo_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+map_dir=$(mktemp -d "data/maps/office_pgo_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 ros2 service call /pgo/save_maps interface/srv/SaveMaps   "{file_path: '$map_dir', save_patches: true}"
 ```
 
