@@ -8,32 +8,19 @@
 namespace scan_planner
 {
 
-  void BsplineOptimizer::setParam()
+  void BsplineOptimizer::setParam(const BsplineOptimizerConfig &config)
   {
-    // const auto get_double = [node](const std::string &name, double default_value) {
-    //   if (!node->has_parameter(name)) node->declare_parameter<double>(name, default_value);
-    //   return node->get_parameter(name).as_double();
-    // };
-    // lambda1_ = get_double("optimization.lambda_smooth", -1.0);
-    // lambda2_ = get_double("optimization.lambda_collision", -1.0);
-    // lambda3_ = get_double("optimization.lambda_feasibility", -1.0);
-    // lambda4_ = get_double("optimization.lambda_fitness", -1.0);
-    // dist0_ = get_double("optimization.dist0", -1.0);
-    // max_vel_ = get_double("optimization.max_vel", -1.0);
-    // max_acc_ = get_double("optimization.max_acc", -1.0);
-    // if (!node->has_parameter("optimization.order")) node->declare_parameter<int>("optimization.order", 3);
-    // order_ = static_cast<int>(node->get_parameter("optimization.order").as_int());
-    lambda1_ = 1.0;    // 平滑 - 关键
-    lambda2_ = 1000;//1.0;     // 碰撞
-    lambda3_ = 0.1;     // feasibility
-    lambda4_ = 1.0;//1.0;
-    dist0_   = 1.0;
+    lambda1_ = config.lambda_smooth;
+    lambda2_ = config.lambda_collision;
+    lambda3_ = config.lambda_feasibility;
+    lambda4_ = config.lambda_fitness;
+    dist0_   = config.dist0;
 
-    max_vel_ = 1.0;
-    max_acc_ = 0.5;
+    max_vel_ = config.max_vel;
+    max_acc_ = config.max_acc;
 
+    // 数学实现固定按三次 B 样条展开（如 cols - 3、三阶 jerk 差分），阶数保持常量 3。
     order_   = 3;
-
   }
 
   void BsplineOptimizer::setEnvironment(const GridMap::Ptr &env)

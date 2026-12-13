@@ -62,7 +62,7 @@ ament_target_dependencies(motion_plan
 # ============================================================
 install(TARGETS motion_plan DESTINATION lib/${PROJECT_NAME})
 
-install(DIRECTORY launch
+install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
   PATTERN "__pycache__" EXCLUDE)
 

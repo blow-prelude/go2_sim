@@ -1,0 +1,63 @@
+/**:
+  ros__parameters:
+    # 坐标系与定位来源（运行期只读，修改后需重启节点）
+    frames:
+      planning: "map"        # 规划与输出轨迹使用的固定坐标系（无 PGO 时可改为 lidar）
+      robot: "body"          # 机器人本体坐标系（TF: planning -> robot）
+      use_tf_pose: true      # 是否从 TF 读取当前位姿；false 时等待 /initialpose
+
+    # 外部输入开关与话题（运行期只读，修改后需重启节点）
+    inputs:
+      use_global_path: false                    # true: 订阅全局路径话题；false: RViz Publish Point 打点
+      global_path_topic: "/pct_path"            # 全局参考路径话题（nav_msgs/Path）
+      use_obstacle_cloud: true                  # true: 订阅点云作为障碍物；false: RViz 手点障碍物
+      obstacle_cloud_topic: "/fastlio2/world_cloud"  # 障碍物点云话题（sensor_msgs/PointCloud2）
+
+    # 点云障碍物过滤与二维投影（支持运行期 ros2 param set）
+    obstacle:
+      min_z: 0.2             # 障碍物点云最小高度（m），过滤地面点
+      max_z: 1.2             # 障碍物点云最大高度（m），过滤天花板/悬空结构
+      cloud_resolution: 0.1  # 二维栅格降采样分辨率（m），避免重复膨胀
+
+    # 局部体素地图与双圆柱碰撞模型（支持运行期 ros2 param set，原地重建地图）
+    map:
+      resolution: 0.1            # 局部地图体素边长（m）
+      x_size: 50.0               # 局部地图 X 方向总长度（m）
+      y_size: 50.0               # 局部地图 Y 方向总宽度（m）
+      z_size: 5.0                # 局部地图 Z 方向总高度（m）
+      ground_height: 0.0         # 局部地图 Z 方向下边界（m）
+      inflate_radius: 0.4        # 障碍物 XY 平面圆柱膨胀半径（m），Go2 半宽约 0.35 m
+      inflation_z_up: 0.4        # 障碍物体素向上膨胀高度（m）
+      inflation_z_down: 0.2      # 障碍物体素向下膨胀高度（m）
+      double_cylinder_offset: 0.35  # 沿航向前后双圆柱偏移距离（m），0.0 等价于单圆柱
+
+    # 局部规划调度与 B 样条运动学约束（支持运行期 ros2 param set）
+    planner:
+      replan_period: 0.5         # 两次重规划的最小间隔（s）
+      local_path_horizon: 10.0   # 从全局路径截取的前瞻弧长（m），0.0 表示保留整条路径
+      max_vel: 1.0               # B 样条时间分配与可行性惩罚的最大速度（m/s）
+      max_acc: 1.5               # B 样条时间分配与可行性惩罚的最大加速度（m/s^2）
+      ctrl_pt_dist: 0.2          # B 样条相邻控制点间距（m）
+      feasibility_tolerance: 0.05  # 允许超出速度/加速度上限的比例容差
+
+    # B 样条梯度优化权重与安全距离（支持运行期 ros2 param set）
+    optimizer:
+      lambda_smooth: 1.0         # 平滑项（jerk 平方）权重
+      lambda_collision: 1000.0   # 避障距离惩罚权重
+      lambda_feasibility: 0.1    # 动力学可行性惩罚权重
+      lambda_fitness: 1.0        # 时间重分配后的参考曲线拟合权重
+      dist0: 1.0                 # 避障反弹期望安全裕度（m）
+
+    # 局部轨迹纯追踪与速度指令输出
+    # 注：publish_cmd_vel / cmd_vel_topic / cmd_vel_rate 运行期只读；其余支持动态调参
+    tracker:
+      publish_cmd_vel: false     # 是否跟踪局部轨迹并发布 /cmd_vel（nav.launch.py 中覆盖为 true）
+      cmd_vel_topic: "/cmd_vel"  # 速度指令输出话题（geometry_msgs/Twist）
+      cmd_vel_rate: 20.0         # 速度控制循环频率（Hz）
+      lookahead_distance: 0.6    # 纯追踪前视距离（m）
+      goal_tolerance: 0.35       # 到达全局终点的判定半径（m）
+      max_linear_vel: 0.6        # 输出最大线速度（m/s）
+      max_angular_vel: 1.0       # 输出最大角速度（rad/s）
+      angular_gain: 1.5          # 航向误差到角速度的比例增益
+      heading_tolerance: 0.8     # 允许边走边转的最大航向误差（rad），超出则原地转向
+      slow_down_distance: 1.0    # 接近终点时的线性减速距离（m），0.0 表示不额外减速

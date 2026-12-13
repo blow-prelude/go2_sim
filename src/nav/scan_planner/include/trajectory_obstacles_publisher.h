@@ -23,6 +23,8 @@
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "planner_interface.h"
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
+#include "rcl_interfaces/msg/set_parameters_result.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
@@ -39,8 +41,74 @@ public:
     ~TrajectoryAndObstaclesPublisher() = default;
 
 private:
+    struct NodeConfig
+    {
+        // 坐标系与定位来源（运行期只读）
+        std::string frame_id;
+        std::string robot_frame;
+        bool use_tf_pose{false};
+
+        // 输入开关与话题（运行期只读）
+        bool use_global_path{false};
+        std::string global_path_topic;
+        bool use_obstacle_cloud{false};
+        std::string obstacle_cloud_topic;
+
+        // 点云障碍物过滤（支持运行期动态修改）
+        double obstacle_min_z{0.0};
+        double obstacle_max_z{0.0};
+        double obstacle_cloud_resolution{0.0};
+
+        // 局部体素地图与双圆柱碰撞模型（支持运行期动态修改）
+        double map_resolution{0.0};
+        double map_x_size{0.0};
+        double map_y_size{0.0};
+        double map_z_size{0.0};
+        double map_ground_height{0.0};
+        double map_inflate_radius{0.0};
+        double map_inflation_z_up{0.0};
+        double map_inflation_z_down{0.0};
+        double map_double_cylinder_offset{0.0};
+
+        // 局部规划调度与动力学上限（支持运行期动态修改）
+        double replan_period{0.0};
+        double local_path_horizon{0.0};
+        double max_vel{0.0};
+        double max_acc{0.0};
+        double ctrl_pt_dist{0.0};
+        double feasibility_tolerance{0.0};
+
+        // B 样条梯度优化权重与安全距离（支持运行期动态修改）
+        double lambda_smooth{0.0};
+        double lambda_collision{0.0};
+        double lambda_feasibility{0.0};
+        double lambda_fitness{0.0};
+        double dist0{0.0};
+
+        // 局部轨迹跟踪与速度指令输出
+        bool publish_cmd_vel{false};
+        std::string cmd_vel_topic;
+        double cmd_vel_rate{0.0};
+        double lookahead_distance{0.0};
+        double goal_tolerance{0.0};
+        double max_linear_vel{0.0};
+        double max_angular_vel{0.0};
+        double angular_gain{0.0};
+        double heading_tolerance{0.0};
+        double slow_down_distance{0.0};
+    };
+
+    template <typename T>
+    T declare_required_parameter(const std::string &name, bool read_only);
+    static std::string validate_config(const NodeConfig &cfg);
+    static plan_env::GridMapConfig build_grid_map_config(const NodeConfig &cfg);
+    static scan_planner::BsplineOptimizerConfig build_optimizer_config(const NodeConfig &cfg);
+    static scan_planner::PlannerConfig build_planner_config(const NodeConfig &cfg);
+
     void load_parameters();
     void init_scan_planner_base();
+    rcl_interfaces::msg::SetParametersResult on_parameters_set(
+        const std::vector<rclcpp::Parameter> &parameters);
     void publish_and_plan();
 
     // 回调函数
@@ -133,53 +201,13 @@ private:
 
     std::vector<std::vector<Eigen::Vector3d>> a_star_pathes_;
 
-    // 坐标系参数
-    std::string frame_id_ = "map";
-    std::string robot_frame_ = "body";
-    bool use_tf_pose_ = true;
+    NodeConfig config_{};
+    bool use_tf_pose_active_ = false;
     bool pose_valid_ = false;
-
-    // 全局参考路径（来自 pct_planner 等全局规划器）
-    bool use_global_path_ = false;
-    std::string global_path_topic_ = "/pct_path";
-    double local_path_horizon_ = 10.0;
-
-    // 局部轨迹跟踪与速度指令
-    bool publish_cmd_vel_ = false;
-    std::string cmd_vel_topic_ = "/cmd_vel";
-    double cmd_vel_rate_ = 20.0;
-    double lookahead_distance_ = 0.6;
-    double goal_tolerance_ = 0.35;
-    double max_linear_vel_ = 0.6;
-    double max_angular_vel_ = 1.0;
-    double angular_gain_ = 1.5;
-    double heading_tolerance_ = 0.8;
-    double slow_down_distance_ = 1.0;
     std::size_t track_index_ = 0;
     bool goal_reached_ = true;
-
-    // 障碍物点云参数
-    bool use_obstacle_cloud_ = true;
-    std::string obstacle_cloud_topic_ = "/fastlio2/world_cloud";
-    double obstacle_min_z_ = 0.25;
-    double obstacle_max_z_ = 1.2;
-    double obstacle_cloud_resolution_ = 0.1;
-
-    // 规划参数
-    double max_vel_ = 2.0;
-    double max_acc_ = 3.0;
-    double max_jerk_ = 4.0;
-    double replan_period_ = 1.0;
     rclcpp::Time last_plan_time_{0, 0, RCL_ROS_TIME};
-
-    double map_resolution_ = 0.1;
-    double map_x_size_ = 50.0;
-    double map_y_size_ = 50.0;
-    double map_z_size_ = 5.0;
-    Eigen::Vector3d map_origin_ = Eigen::Vector3d(0.0, 0.0, 0.0);
-    double map_inflate_value_ = 0.5;
-
-    double theta_ = 0.0;
+    rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
 };
 
 #endif  // TRAJECTORY_OBSTACLES_PUBLISHER_H_

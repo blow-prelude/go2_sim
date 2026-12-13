@@ -52,7 +52,7 @@ TrajectoryAndObstaclesPublisher::TrajectoryAndObstaclesPublisher()
     inflated_marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("inflated_voxel_marker", qos);
     inflated_edge_marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("inflated_voxel_edges", qos);
 
-    if (!use_global_path_) {
+    if (!config_.use_global_path) {
         // 无外部全局规划器时，2D Goal Pose 作为手点障碍物输入
         goal_pose_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
             "/goal_pose",
@@ -62,9 +62,9 @@ TrajectoryAndObstaclesPublisher::TrajectoryAndObstaclesPublisher()
     }
 
     // 全局参考路径输入：pct_planner 的 /pct_path，或退回 RViz 逐点打点
-    if (use_global_path_) {
+    if (config_.use_global_path) {
         global_path_sub_ = this->create_subscription<nav_msgs::msg::Path>(
-            global_path_topic_,
+            config_.global_path_topic,
             10,
             std::bind(&TrajectoryAndObstaclesPublisher::global_path_callback, this, std::placeholders::_1)
         );
@@ -91,15 +91,15 @@ TrajectoryAndObstaclesPublisher::TrajectoryAndObstaclesPublisher()
     );
 
     // 3. 位姿来源：TF 优先，缺失时回落到 /initialpose 手动给定
-    if (use_tf_pose_) {
+    if (use_tf_pose_active_) {
         tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
         tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
     }
 
     // 4. 障碍物来源：SLAM 世界点云（与本项目 FASTLIO2 对接）
-    if (use_obstacle_cloud_) {
+    if (config_.use_obstacle_cloud) {
         obstacle_cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            obstacle_cloud_topic_,
+            config_.obstacle_cloud_topic,
             rclcpp::QoS(rclcpp::KeepLast(2)),
             std::bind(&TrajectoryAndObstaclesPublisher::obstacle_cloud_callback, this, std::placeholders::_1)
         );
@@ -107,6 +107,11 @@ TrajectoryAndObstaclesPublisher::TrajectoryAndObstaclesPublisher()
 
     // 5. 初始化SCAN-Planner基础配置
     init_scan_planner_base();
+
+    // 初始化完成后再注册运行期动态调参回调，避免启动期重复触发。
+    param_cb_handle_ = this->add_on_set_parameters_callback(
+        std::bind(&TrajectoryAndObstaclesPublisher::on_parameters_set, this, std::placeholders::_1)
+    );
 
     last_plan_time_ = this->now();
 
@@ -117,10 +122,10 @@ TrajectoryAndObstaclesPublisher::TrajectoryAndObstaclesPublisher()
     );
 
     // 7. 速度指令输出：跟踪优化后的局部轨迹
-    if (publish_cmd_vel_) {
-        cmd_vel_pub_ = this->create_publisher<geometry_msgs::msg::Twist>(cmd_vel_topic_, 10);
+    if (config_.publish_cmd_vel) {
+        cmd_vel_pub_ = this->create_publisher<geometry_msgs::msg::Twist>(config_.cmd_vel_topic, 10);
         control_timer_ = this->create_wall_timer(
-            std::chrono::duration<double>(1.0 / cmd_vel_rate_),
+            std::chrono::duration<double>(1.0 / config_.cmd_vel_rate),
             std::bind(&TrajectoryAndObstaclesPublisher::control_loop, this)
         );
     }
@@ -128,85 +133,199 @@ TrajectoryAndObstaclesPublisher::TrajectoryAndObstaclesPublisher()
     RCLCPP_INFO(this->get_logger(), "Interactive SCAN-Planner Node Ready!");
     RCLCPP_INFO(this->get_logger(), "=== 使用方法 ===");
     RCLCPP_INFO(this->get_logger(), "1. 全局参考路径：%s",
-                use_global_path_ ? ("订阅 " + global_path_topic_).c_str()
-                                 : "使用Publish Point工具在RViz中依次打点");
+                config_.use_global_path ? ("订阅 " + config_.global_path_topic).c_str()
+                                        : "使用Publish Point工具在RViz中依次打点");
     RCLCPP_INFO(this->get_logger(), "2. 添加障碍物：%s",
-                use_obstacle_cloud_ ? ("订阅点云 " + obstacle_cloud_topic_ + "（自动）").c_str()
-                                    : "使用2D Pose Estimate工具在RViz中点击");
+                config_.use_obstacle_cloud ? ("订阅点云 " + config_.obstacle_cloud_topic + "（自动）").c_str()
+                                           : "使用2D Pose Estimate工具在RViz中点击");
     RCLCPP_INFO(this->get_logger(), "3. 机器人位姿：%s",
-                use_tf_pose_ ? ("TF " + frame_id_ + " -> " + robot_frame_).c_str()
-                             : "使用2D Pose Estimate工具给定");
+                use_tf_pose_active_ ? ("TF " + config_.frame_id + " -> " + config_.robot_frame).c_str()
+                                    : "使用2D Pose Estimate工具给定");
     RCLCPP_INFO(this->get_logger(), "4. 规划启停：ros2 topic pub /trigger_plan std_msgs/Bool \"{data: true}\"");
     RCLCPP_INFO(this->get_logger(), "5. 轨迹输出：/plan；速度指令：%s",
-                publish_cmd_vel_ ? cmd_vel_topic_.c_str() : "未启用");
+                config_.publish_cmd_vel ? config_.cmd_vel_topic.c_str() : "未启用");
 }
 
-// 读取 ROS 参数并在边界处做合法性校验
+template <typename T>
+T TrajectoryAndObstaclesPublisher::declare_required_parameter(const std::string &name, bool read_only)
+{
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = read_only;
+    this->declare_parameter<T>(name, descriptor);
+
+    T value{};
+    if (!this->get_parameter(name, value)) {
+        throw std::runtime_error(
+            "Missing required parameter '" + name +
+            "'. Please load scan_planner/config/scan_planner.yaml.");
+    }
+    return value;
+}
+
+std::string TrajectoryAndObstaclesPublisher::validate_config(const NodeConfig &cfg)
+{
+    if (cfg.frame_id.empty() || cfg.robot_frame.empty()) {
+        return "frames.planning and frames.robot must not be empty";
+    }
+    if (cfg.use_global_path && cfg.global_path_topic.empty()) {
+        return "inputs.global_path_topic must not be empty when inputs.use_global_path is true";
+    }
+    if (cfg.use_obstacle_cloud && cfg.obstacle_cloud_topic.empty()) {
+        return "inputs.obstacle_cloud_topic must not be empty when inputs.use_obstacle_cloud is true";
+    }
+    if (cfg.publish_cmd_vel && cfg.cmd_vel_topic.empty()) {
+        return "tracker.cmd_vel_topic must not be empty when tracker.publish_cmd_vel is true";
+    }
+
+    auto finite = [](double v) { return std::isfinite(v); };
+    if (!finite(cfg.obstacle_min_z) || !finite(cfg.obstacle_max_z) ||
+        !finite(cfg.obstacle_cloud_resolution) ||
+        !finite(cfg.map_resolution) || !finite(cfg.map_x_size) || !finite(cfg.map_y_size) ||
+        !finite(cfg.map_z_size) || !finite(cfg.map_ground_height) ||
+        !finite(cfg.map_inflate_radius) || !finite(cfg.map_inflation_z_up) ||
+        !finite(cfg.map_inflation_z_down) || !finite(cfg.map_double_cylinder_offset) ||
+        !finite(cfg.replan_period) || !finite(cfg.local_path_horizon) ||
+        !finite(cfg.max_vel) || !finite(cfg.max_acc) ||
+        !finite(cfg.ctrl_pt_dist) || !finite(cfg.feasibility_tolerance) ||
+        !finite(cfg.lambda_smooth) || !finite(cfg.lambda_collision) ||
+        !finite(cfg.lambda_feasibility) || !finite(cfg.lambda_fitness) || !finite(cfg.dist0) ||
+        !finite(cfg.cmd_vel_rate) || !finite(cfg.lookahead_distance) ||
+        !finite(cfg.goal_tolerance) || !finite(cfg.max_linear_vel) ||
+        !finite(cfg.max_angular_vel) || !finite(cfg.angular_gain) ||
+        !finite(cfg.heading_tolerance) || !finite(cfg.slow_down_distance)) {
+        return "all numeric parameters must be finite";
+    }
+
+    if (cfg.obstacle_min_z >= cfg.obstacle_max_z) {
+        return "obstacle.min_z must be smaller than obstacle.max_z";
+    }
+    if (cfg.obstacle_cloud_resolution <= 0.0) {
+        return "obstacle.cloud_resolution must be positive";
+    }
+    if (cfg.map_resolution <= 0.0 || cfg.map_x_size <= 0.0 ||
+        cfg.map_y_size <= 0.0 || cfg.map_z_size <= 0.0) {
+        return "map.resolution and map.{x,y,z}_size must be positive";
+    }
+    if (cfg.map_inflate_radius < 0.0 || cfg.map_inflation_z_up < 0.0 ||
+        cfg.map_inflation_z_down < 0.0 || cfg.map_double_cylinder_offset < 0.0) {
+        return "map inflation and double_cylinder_offset must be non-negative";
+    }
+    if (cfg.replan_period < 0.0 || cfg.local_path_horizon < 0.0) {
+        return "planner.replan_period and planner.local_path_horizon must be non-negative";
+    }
+    if (cfg.max_vel <= 0.0 || cfg.max_acc <= 0.0 || cfg.ctrl_pt_dist <= 0.0 ||
+        cfg.feasibility_tolerance < 0.0) {
+        return "planner.max_vel/max_acc/ctrl_pt_dist must be positive and feasibility_tolerance non-negative";
+    }
+    if (cfg.lambda_smooth < 0.0 || cfg.lambda_collision < 0.0 ||
+        cfg.lambda_feasibility < 0.0 || cfg.lambda_fitness < 0.0 || cfg.dist0 <= 0.0) {
+        return "optimizer weights must be non-negative and optimizer.dist0 must be positive";
+    }
+    if (cfg.cmd_vel_rate <= 0.0 || cfg.lookahead_distance <= 0.0 || cfg.goal_tolerance <= 0.0 ||
+        cfg.max_linear_vel <= 0.0 || cfg.max_angular_vel <= 0.0 || cfg.angular_gain <= 0.0 ||
+        cfg.heading_tolerance <= 0.0 || cfg.heading_tolerance >= M_PI ||
+        cfg.slow_down_distance < 0.0) {
+        return "tracker rates/distances/gains/limits must be positive, "
+               "heading_tolerance in (0, pi), slow_down_distance non-negative";
+    }
+    return {};
+}
+
+plan_env::GridMapConfig TrajectoryAndObstaclesPublisher::build_grid_map_config(const NodeConfig &cfg)
+{
+    plan_env::GridMapConfig map_cfg;
+    map_cfg.resolution = cfg.map_resolution;
+    map_cfg.local_map_size = Eigen::Vector3d(cfg.map_x_size, cfg.map_y_size, cfg.map_z_size);
+    map_cfg.ground_height = cfg.map_ground_height;
+    map_cfg.inflation_radius = cfg.map_inflate_radius;
+    map_cfg.inflation_z_up = cfg.map_inflation_z_up;
+    map_cfg.inflation_z_down = cfg.map_inflation_z_down;
+    map_cfg.double_cylinder_offset = cfg.map_double_cylinder_offset;
+    return map_cfg;
+}
+
+scan_planner::BsplineOptimizerConfig TrajectoryAndObstaclesPublisher::build_optimizer_config(const NodeConfig &cfg)
+{
+    scan_planner::BsplineOptimizerConfig opt_cfg{};
+    opt_cfg.lambda_smooth = cfg.lambda_smooth;
+    opt_cfg.lambda_collision = cfg.lambda_collision;
+    opt_cfg.lambda_feasibility = cfg.lambda_feasibility;
+    opt_cfg.lambda_fitness = cfg.lambda_fitness;
+    opt_cfg.dist0 = cfg.dist0;
+    opt_cfg.max_vel = cfg.max_vel;
+    opt_cfg.max_acc = cfg.max_acc;
+    return opt_cfg;
+}
+
+scan_planner::PlannerConfig TrajectoryAndObstaclesPublisher::build_planner_config(const NodeConfig &cfg)
+{
+    scan_planner::PlannerConfig planner_cfg{};
+    planner_cfg.max_vel = cfg.max_vel;
+    planner_cfg.max_acc = cfg.max_acc;
+    planner_cfg.ctrl_pt_dist = cfg.ctrl_pt_dist;
+    planner_cfg.feasibility_tolerance = cfg.feasibility_tolerance;
+    planner_cfg.grid_map = build_grid_map_config(cfg);
+    planner_cfg.optimizer = build_optimizer_config(cfg);
+    return planner_cfg;
+}
+
+// 读取 ROS 参数并在边界处做合法性校验（严格 Fail-Fast，必须由 YAML 注入）
 void TrajectoryAndObstaclesPublisher::load_parameters()
 {
-    frame_id_ = declare_parameter<std::string>("frame_id", frame_id_);
-    robot_frame_ = declare_parameter<std::string>("robot_frame", robot_frame_);
-    use_tf_pose_ = declare_parameter<bool>("use_tf_pose", use_tf_pose_);
+    // 结构参数：运行期只读，改动需重启节点
+    config_.frame_id = declare_required_parameter<std::string>("frames.planning", true);
+    config_.robot_frame = declare_required_parameter<std::string>("frames.robot", true);
+    config_.use_tf_pose = declare_required_parameter<bool>("frames.use_tf_pose", true);
+    use_tf_pose_active_ = config_.use_tf_pose;
 
-    use_obstacle_cloud_ = declare_parameter<bool>("use_obstacle_cloud", use_obstacle_cloud_);
-    obstacle_cloud_topic_ = declare_parameter<std::string>("obstacle_cloud_topic", obstacle_cloud_topic_);
-    obstacle_min_z_ = declare_parameter<double>("obstacle_min_z", obstacle_min_z_);
-    obstacle_max_z_ = declare_parameter<double>("obstacle_max_z", obstacle_max_z_);
-    obstacle_cloud_resolution_ =
-        declare_parameter<double>("obstacle_cloud_resolution", obstacle_cloud_resolution_);
+    config_.use_global_path = declare_required_parameter<bool>("inputs.use_global_path", true);
+    config_.global_path_topic = declare_required_parameter<std::string>("inputs.global_path_topic", true);
+    config_.use_obstacle_cloud = declare_required_parameter<bool>("inputs.use_obstacle_cloud", true);
+    config_.obstacle_cloud_topic = declare_required_parameter<std::string>("inputs.obstacle_cloud_topic", true);
 
-    max_vel_ = declare_parameter<double>("max_vel", max_vel_);
-    max_acc_ = declare_parameter<double>("max_acc", max_acc_);
-    max_jerk_ = declare_parameter<double>("max_jerk", max_jerk_);
-    replan_period_ = declare_parameter<double>("replan_period", replan_period_);
+    config_.publish_cmd_vel = declare_required_parameter<bool>("tracker.publish_cmd_vel", true);
+    config_.cmd_vel_topic = declare_required_parameter<std::string>("tracker.cmd_vel_topic", true);
+    config_.cmd_vel_rate = declare_required_parameter<double>("tracker.cmd_vel_rate", true);
 
-    use_global_path_ = declare_parameter<bool>("use_global_path", use_global_path_);
-    global_path_topic_ = declare_parameter<std::string>("global_path_topic", global_path_topic_);
-    local_path_horizon_ = declare_parameter<double>("local_path_horizon", local_path_horizon_);
+    // 调参参数：支持运行期 ros2 param set 动态修改
+    config_.obstacle_min_z = declare_required_parameter<double>("obstacle.min_z", false);
+    config_.obstacle_max_z = declare_required_parameter<double>("obstacle.max_z", false);
+    config_.obstacle_cloud_resolution = declare_required_parameter<double>("obstacle.cloud_resolution", false);
 
-    publish_cmd_vel_ = declare_parameter<bool>("publish_cmd_vel", publish_cmd_vel_);
-    cmd_vel_topic_ = declare_parameter<std::string>("cmd_vel_topic", cmd_vel_topic_);
-    cmd_vel_rate_ = declare_parameter<double>("cmd_vel_rate", cmd_vel_rate_);
-    lookahead_distance_ = declare_parameter<double>("lookahead_distance", lookahead_distance_);
-    goal_tolerance_ = declare_parameter<double>("goal_tolerance", goal_tolerance_);
-    max_linear_vel_ = declare_parameter<double>("max_linear_vel", max_linear_vel_);
-    max_angular_vel_ = declare_parameter<double>("max_angular_vel", max_angular_vel_);
-    angular_gain_ = declare_parameter<double>("angular_gain", angular_gain_);
-    heading_tolerance_ = declare_parameter<double>("heading_tolerance", heading_tolerance_);
-    slow_down_distance_ = declare_parameter<double>("slow_down_distance", slow_down_distance_);
+    config_.map_resolution = declare_required_parameter<double>("map.resolution", false);
+    config_.map_x_size = declare_required_parameter<double>("map.x_size", false);
+    config_.map_y_size = declare_required_parameter<double>("map.y_size", false);
+    config_.map_z_size = declare_required_parameter<double>("map.z_size", false);
+    config_.map_ground_height = declare_required_parameter<double>("map.ground_height", false);
+    config_.map_inflate_radius = declare_required_parameter<double>("map.inflate_radius", false);
+    config_.map_inflation_z_up = declare_required_parameter<double>("map.inflation_z_up", false);
+    config_.map_inflation_z_down = declare_required_parameter<double>("map.inflation_z_down", false);
+    config_.map_double_cylinder_offset = declare_required_parameter<double>("map.double_cylinder_offset", false);
 
-    map_resolution_ = declare_parameter<double>("map_resolution", map_resolution_);
-    map_x_size_ = declare_parameter<double>("map_x_size", map_x_size_);
-    map_y_size_ = declare_parameter<double>("map_y_size", map_y_size_);
-    map_z_size_ = declare_parameter<double>("map_z_size", map_z_size_);
-    map_inflate_value_ = declare_parameter<double>("map_inflate_radius", map_inflate_value_);
+    config_.replan_period = declare_required_parameter<double>("planner.replan_period", false);
+    config_.local_path_horizon = declare_required_parameter<double>("planner.local_path_horizon", false);
+    config_.max_vel = declare_required_parameter<double>("planner.max_vel", false);
+    config_.max_acc = declare_required_parameter<double>("planner.max_acc", false);
+    config_.ctrl_pt_dist = declare_required_parameter<double>("planner.ctrl_pt_dist", false);
+    config_.feasibility_tolerance = declare_required_parameter<double>("planner.feasibility_tolerance", false);
 
-    if (obstacle_min_z_ >= obstacle_max_z_) {
-        throw std::invalid_argument("obstacle_min_z must be smaller than obstacle_max_z");
-    }
-    if (obstacle_cloud_resolution_ <= 0.0) {
-        throw std::invalid_argument("obstacle_cloud_resolution must be positive");
-    }
-    if (replan_period_ < 0.0) {
-        throw std::invalid_argument("replan_period must not be negative");
-    }
-    if (map_resolution_ <= 0.0 || map_x_size_ <= 0.0 || map_y_size_ <= 0.0 ||
-        map_z_size_ <= 0.0 || map_inflate_value_ < 0.0) {
-        throw std::invalid_argument("map_resolution/map_*_size must be positive and "
-                                    "map_inflate_radius non-negative");
-    }
-    if (max_vel_ <= 0.0 || max_acc_ <= 0.0 || max_jerk_ <= 0.0) {
-        throw std::invalid_argument("max_vel/max_acc/max_jerk must be positive");
-    }
-    if (local_path_horizon_ < 0.0) {
-        throw std::invalid_argument("local_path_horizon must not be negative");
-    }
-    if (cmd_vel_rate_ <= 0.0 || lookahead_distance_ <= 0.0 || goal_tolerance_ <= 0.0 ||
-        max_linear_vel_ <= 0.0 || max_angular_vel_ <= 0.0 || angular_gain_ <= 0.0 ||
-        heading_tolerance_ <= 0.0 || heading_tolerance_ >= M_PI || slow_down_distance_ < 0.0) {
-        throw std::invalid_argument(
-            "cmd_vel_rate/lookahead_distance/goal_tolerance/max_*/angular_gain must be positive "
-            "and heading_tolerance within (0, pi)");
+    config_.lambda_smooth = declare_required_parameter<double>("optimizer.lambda_smooth", false);
+    config_.lambda_collision = declare_required_parameter<double>("optimizer.lambda_collision", false);
+    config_.lambda_feasibility = declare_required_parameter<double>("optimizer.lambda_feasibility", false);
+    config_.lambda_fitness = declare_required_parameter<double>("optimizer.lambda_fitness", false);
+    config_.dist0 = declare_required_parameter<double>("optimizer.dist0", false);
+
+    config_.lookahead_distance = declare_required_parameter<double>("tracker.lookahead_distance", false);
+    config_.goal_tolerance = declare_required_parameter<double>("tracker.goal_tolerance", false);
+    config_.max_linear_vel = declare_required_parameter<double>("tracker.max_linear_vel", false);
+    config_.max_angular_vel = declare_required_parameter<double>("tracker.max_angular_vel", false);
+    config_.angular_gain = declare_required_parameter<double>("tracker.angular_gain", false);
+    config_.heading_tolerance = declare_required_parameter<double>("tracker.heading_tolerance", false);
+    config_.slow_down_distance = declare_required_parameter<double>("tracker.slow_down_distance", false);
+
+    const std::string err = validate_config(config_);
+    if (!err.empty()) {
+        throw std::invalid_argument(err);
     }
 }
 
@@ -214,11 +333,171 @@ void TrajectoryAndObstaclesPublisher::load_parameters()
 void TrajectoryAndObstaclesPublisher::init_scan_planner_base()
 {
     scan_planner_ = std::make_shared<PlannerInterface>();
-    scan_planner_->initParam(max_vel_, max_acc_, max_jerk_);
-    scan_planner_->initEsdfMap(
-        map_x_size_, map_y_size_, map_z_size_,
-        map_resolution_, map_origin_, map_inflate_value_
-    );
+    scan_planner_->init(build_planner_config(config_));
+}
+
+// 运行期 ros2 param set 回调：整批原子校验后生效
+rcl_interfaces::msg::SetParametersResult TrajectoryAndObstaclesPublisher::on_parameters_set(
+    const std::vector<rclcpp::Parameter> &parameters)
+{
+    rcl_interfaces::msg::SetParametersResult result;
+    result.successful = true;
+
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    NodeConfig candidate = config_;
+    bool map_changed = false;
+    bool planner_changed = false;
+    bool replan_needed = false;
+
+    auto read_double = [&](const rclcpp::Parameter &param, double &target) -> bool {
+        if (param.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE) {
+            target = param.as_double();
+            return true;
+        }
+        if (param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER) {
+            target = static_cast<double>(param.as_int());
+            return true;
+        }
+        result.successful = false;
+        result.reason = "Parameter '" + param.get_name() + "' must be numeric (double)";
+        return false;
+    };
+
+    for (const auto &param : parameters) {
+        const std::string &name = param.get_name();
+        if (name == "use_sim_time") {
+            continue;
+        }
+
+        if (name == "obstacle.min_z") {
+            if (!read_double(param, candidate.obstacle_min_z)) return result;
+            replan_needed = true;
+        } else if (name == "obstacle.max_z") {
+            if (!read_double(param, candidate.obstacle_max_z)) return result;
+            replan_needed = true;
+        } else if (name == "obstacle.cloud_resolution") {
+            if (!read_double(param, candidate.obstacle_cloud_resolution)) return result;
+            replan_needed = true;
+        } else if (name == "map.resolution") {
+            if (!read_double(param, candidate.map_resolution)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.x_size") {
+            if (!read_double(param, candidate.map_x_size)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.y_size") {
+            if (!read_double(param, candidate.map_y_size)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.z_size") {
+            if (!read_double(param, candidate.map_z_size)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.ground_height") {
+            if (!read_double(param, candidate.map_ground_height)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.inflate_radius") {
+            if (!read_double(param, candidate.map_inflate_radius)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.inflation_z_up") {
+            if (!read_double(param, candidate.map_inflation_z_up)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.inflation_z_down") {
+            if (!read_double(param, candidate.map_inflation_z_down)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "map.double_cylinder_offset") {
+            if (!read_double(param, candidate.map_double_cylinder_offset)) return result;
+            map_changed = true;
+            replan_needed = true;
+        } else if (name == "planner.replan_period") {
+            if (!read_double(param, candidate.replan_period)) return result;
+        } else if (name == "planner.local_path_horizon") {
+            if (!read_double(param, candidate.local_path_horizon)) return result;
+            replan_needed = true;
+        } else if (name == "planner.max_vel") {
+            if (!read_double(param, candidate.max_vel)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "planner.max_acc") {
+            if (!read_double(param, candidate.max_acc)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "planner.ctrl_pt_dist") {
+            if (!read_double(param, candidate.ctrl_pt_dist)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "planner.feasibility_tolerance") {
+            if (!read_double(param, candidate.feasibility_tolerance)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "optimizer.lambda_smooth") {
+            if (!read_double(param, candidate.lambda_smooth)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "optimizer.lambda_collision") {
+            if (!read_double(param, candidate.lambda_collision)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "optimizer.lambda_feasibility") {
+            if (!read_double(param, candidate.lambda_feasibility)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "optimizer.lambda_fitness") {
+            if (!read_double(param, candidate.lambda_fitness)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "optimizer.dist0") {
+            if (!read_double(param, candidate.dist0)) return result;
+            planner_changed = true;
+            replan_needed = true;
+        } else if (name == "tracker.lookahead_distance") {
+            if (!read_double(param, candidate.lookahead_distance)) return result;
+        } else if (name == "tracker.goal_tolerance") {
+            if (!read_double(param, candidate.goal_tolerance)) return result;
+        } else if (name == "tracker.max_linear_vel") {
+            if (!read_double(param, candidate.max_linear_vel)) return result;
+        } else if (name == "tracker.max_angular_vel") {
+            if (!read_double(param, candidate.max_angular_vel)) return result;
+        } else if (name == "tracker.angular_gain") {
+            if (!read_double(param, candidate.angular_gain)) return result;
+        } else if (name == "tracker.heading_tolerance") {
+            if (!read_double(param, candidate.heading_tolerance)) return result;
+        } else if (name == "tracker.slow_down_distance") {
+            if (!read_double(param, candidate.slow_down_distance)) return result;
+        } else {
+            result.successful = false;
+            result.reason = "Parameter '" + name + "' is read-only at runtime or unknown; restart node to change it";
+            return result;
+        }
+    }
+
+    const std::string err = validate_config(candidate);
+    if (!err.empty()) {
+        result.successful = false;
+        result.reason = err;
+        return result;
+    }
+
+    config_ = candidate;
+    if (map_changed) {
+        scan_planner_->updateGridMapConfig(build_grid_map_config(config_));
+    }
+    if (planner_changed) {
+        scan_planner_->updatePlannerParams(
+            config_.max_vel, config_.max_acc, config_.ctrl_pt_dist,
+            config_.feasibility_tolerance, build_optimizer_config(config_));
+    }
+    if (replan_needed) {
+        needs_replan_ = true;
+    }
+
+    RCLCPP_INFO(this->get_logger(), "已动态更新 %zu 个参数", parameters.size());
+    return result;
 }
 
 // 从 TF 读取机器人在规划坐标系下的位姿
@@ -230,7 +509,7 @@ bool TrajectoryAndObstaclesPublisher::update_pose_from_tf()
 
     try {
         const geometry_msgs::msg::TransformStamped tf =
-            tf_buffer_->lookupTransform(frame_id_, robot_frame_, tf2::TimePointZero);
+            tf_buffer_->lookupTransform(config_.frame_id, config_.robot_frame, tf2::TimePointZero);
         cur_pose_.x = static_cast<float>(tf.transform.translation.x);
         cur_pose_.y = static_cast<float>(tf.transform.translation.y);
         cur_pose_.z = 0.2f;
@@ -242,7 +521,7 @@ bool TrajectoryAndObstaclesPublisher::update_pose_from_tf()
     } catch (const tf2::TransformException &ex) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 2000,
-            "TF %s -> %s 不可用：%s", frame_id_.c_str(), robot_frame_.c_str(), ex.what());
+            "TF %s -> %s 不可用：%s", config_.frame_id.c_str(), config_.robot_frame.c_str(), ex.what());
         return false;
     }
 }
@@ -293,16 +572,16 @@ void TrajectoryAndObstaclesPublisher::obstacle_cloud_callback(
     // 点云与本节点规划坐标系不一致时，先查询 TF 再逐点变换。
     Eigen::Matrix3d rotation = Eigen::Matrix3d::Identity();
     Eigen::Vector3d translation = Eigen::Vector3d::Zero();
-    if (msg->header.frame_id != frame_id_) {
+    if (msg->header.frame_id != config_.frame_id) {
         if (!tf_buffer_) {
             RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                                  "点云坐标系 %s 与规划坐标系 %s 不一致，但 TF 位姿来源已关闭",
-                                 msg->header.frame_id.c_str(), frame_id_.c_str());
+                                 msg->header.frame_id.c_str(), config_.frame_id.c_str());
             return;
         }
         try {
             const geometry_msgs::msg::TransformStamped tf =
-                tf_buffer_->lookupTransform(frame_id_, msg->header.frame_id, tf2::TimePointZero);
+                tf_buffer_->lookupTransform(config_.frame_id, msg->header.frame_id, tf2::TimePointZero);
             Eigen::Quaterniond q(tf.transform.rotation.w, tf.transform.rotation.x,
                                  tf.transform.rotation.y, tf.transform.rotation.z);
             rotation = q.normalized().toRotationMatrix();
@@ -312,7 +591,7 @@ void TrajectoryAndObstaclesPublisher::obstacle_cloud_callback(
         } catch (const tf2::TransformException &ex) {
             RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                                  "点云坐标系 %s -> %s 变换不可用：%s",
-                                 msg->header.frame_id.c_str(), frame_id_.c_str(), ex.what());
+                                 msg->header.frame_id.c_str(), config_.frame_id.c_str(), ex.what());
             return;
         }
     }
@@ -333,13 +612,13 @@ void TrajectoryAndObstaclesPublisher::obstacle_cloud_callback(
             continue;
         }
         point = rotation * point + translation;
-        if (point.z() < obstacle_min_z_ || point.z() > obstacle_max_z_) {
+        if (point.z() < config_.obstacle_min_z || point.z() > config_.obstacle_max_z) {
             continue;
         }
 
         // 按分辨率做二维降采样，避免同一障碍物重复膨胀。
-        const int ix = static_cast<int>(std::floor(point.x() / obstacle_cloud_resolution_));
-        const int iy = static_cast<int>(std::floor(point.y() / obstacle_cloud_resolution_));
+        const int ix = static_cast<int>(std::floor(point.x() / config_.obstacle_cloud_resolution));
+        const int iy = static_cast<int>(std::floor(point.y() / config_.obstacle_cloud_resolution));
         if (!visited_cells.insert({ix, iy}).second) {
             continue;
         }
@@ -360,7 +639,7 @@ void TrajectoryAndObstaclesPublisher::pose_estimate_callback(const geometry_msgs
 {
     std::lock_guard<std::mutex> lock(data_mutex_);
     // 1. 更新机器人初始位姿（手动给定时覆盖 TF 来源）
-    use_tf_pose_ = false;
+    use_tf_pose_active_ = false;
     cur_pose_.x = static_cast<float>(msg->pose.pose.position.x);
     cur_pose_.y = static_cast<float>(msg->pose.pose.position.y);
     cur_pose_.z = 0.2f;
@@ -472,14 +751,14 @@ void TrajectoryAndObstaclesPublisher::global_path_callback(const nav_msgs::msg::
 {
     if (msg->poses.empty())
     {
-        RCLCPP_WARN(this->get_logger(), "从 %s 接收到空的全局路径", global_path_topic_.c_str());
+        RCLCPP_WARN(this->get_logger(), "从 %s 接收到空的全局路径", config_.global_path_topic.c_str());
         return;
     }
-    if (msg->header.frame_id != frame_id_)
+    if (msg->header.frame_id != config_.frame_id)
     {
         RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
                               "全局路径坐标系 %s 与规划坐标系 %s 不一致，拒绝使用",
-                              msg->header.frame_id.c_str(), frame_id_.c_str());
+                              msg->header.frame_id.c_str(), config_.frame_id.c_str());
         return;
     }
 
@@ -510,7 +789,7 @@ void TrajectoryAndObstaclesPublisher::publish_and_plan()
 {
     std::lock_guard<std::mutex> lock(data_mutex_);
 
-    if (use_tf_pose_) {
+    if (use_tf_pose_active_) {
         update_pose_from_tf();
     }
 
@@ -521,9 +800,9 @@ void TrajectoryAndObstaclesPublisher::publish_and_plan()
         {
             RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                                  "尚无全局参考路径（等待 %s），或先用 Publish Point 打点",
-                                 global_path_topic_.c_str());
+                                 config_.global_path_topic.c_str());
         }
-        else if ((this->now() - last_plan_time_).seconds() >= replan_period_)
+        else if ((this->now() - last_plan_time_).seconds() >= config_.replan_period)
         {
             a_star_pathes_.clear();
             std::vector<PathPoint> global_plan_traj_temp;
@@ -559,14 +838,14 @@ void TrajectoryAndObstaclesPublisher::publish_and_plan()
             }
 
             // 局部规划只取当前位姿前方的一段参考路径，避免长距离全局路径撑爆优化规模。
-            if (local_path_horizon_ > 0.0)
+            if (config_.local_path_horizon > 0.0)
             {
                 double arc_length = 0.0;
                 std::size_t keep = global_plan_traj_temp.size();
                 for (std::size_t i = 1; i < global_plan_traj_temp.size(); ++i)
                 {
                     arc_length += distance(global_plan_traj_temp[i - 1], global_plan_traj_temp[i]);
-                    if (arc_length >= local_path_horizon_)
+                    if (arc_length >= config_.local_path_horizon)
                     {
                         keep = i + 1;
                         break;
@@ -612,7 +891,7 @@ void TrajectoryAndObstaclesPublisher::makePointCloud2(
     const std::vector<Eigen::Vector3d>& points)
 {
     sensor_msgs::msg::PointCloud2 cloud_msg;
-    cloud_msg.header.frame_id = frame_id_;
+    cloud_msg.header.frame_id = config_.frame_id;
     cloud_msg.header.stamp = this->now();
     cloud_msg.height = 1;
     cloud_msg.width = static_cast<std::uint32_t>(points.size());
@@ -641,7 +920,7 @@ void TrajectoryAndObstaclesPublisher::makeInflatedVoxelMarker(
     const std::vector<Eigen::Vector3d>& points, double voxel_size)
 {
   visualization_msgs::msg::Marker marker;
-  marker.header.frame_id = frame_id_;
+  marker.header.frame_id = config_.frame_id;
   marker.header.stamp = this->now();
   marker.ns = "inflated_voxels";
   marker.id = 0;
@@ -672,7 +951,7 @@ void TrajectoryAndObstaclesPublisher::makeInflatedVoxelEdgeMarker(
     const std::vector<Eigen::Vector3d>& points, double voxel_size)
 {
   visualization_msgs::msg::Marker marker;
-  marker.header.frame_id = frame_id_;
+  marker.header.frame_id = config_.frame_id;
   marker.header.stamp = this->now();
   marker.ns = "inflated_voxel_edges";
   marker.id = 0;
@@ -722,7 +1001,7 @@ void TrajectoryAndObstaclesPublisher::publish_global_path()
 
     nav_msgs::msg::Path visual_path;
     visual_path.header.stamp = this->now();
-    visual_path.header.frame_id = frame_id_;
+    visual_path.header.frame_id = config_.frame_id;
 
     for (const auto& path_point : global_plan_traj_)
     {
@@ -768,7 +1047,7 @@ void TrajectoryAndObstaclesPublisher::publish_a_star_path()
       visualization_msgs::msg::Marker marker;
 
       // 2. 设置Marker的基本信息
-      marker.header.frame_id = frame_id_; // 非常重要！指定轨迹所在的坐标系
+      marker.header.frame_id = config_.frame_id; // 非常重要！指定轨迹所在的坐标系
       marker.header.stamp = this->get_clock()->now();
       marker.ns = "a_star_paths"; // 命名空间，用于分组管理Marker
       marker.id = i;              // 每条路径必须有唯一的ID
@@ -815,7 +1094,7 @@ void TrajectoryAndObstaclesPublisher::publish_planned_trajectory()
 
     nav_msgs::msg::Path visual_traj;
     visual_traj.header.stamp = this->now();
-    visual_traj.header.frame_id = frame_id_;
+    visual_traj.header.frame_id = config_.frame_id;
 
     for (size_t i = 0; i < planned_traj.size(); ++i)
     {
@@ -850,7 +1129,7 @@ void TrajectoryAndObstaclesPublisher::publish_obstacles()
 
     sensor_msgs::msg::PointCloud2 visual_obs;
     visual_obs.header.stamp = this->now();
-    visual_obs.header.frame_id = frame_id_;
+    visual_obs.header.frame_id = config_.frame_id;
     visual_obs.width = obstacles_.size();
     visual_obs.height = 1;
     visual_obs.is_dense = true;
@@ -882,9 +1161,9 @@ void TrajectoryAndObstaclesPublisher::publish_local_obstacles()
 
     makePointCloud2(obstacles);
 
-    makeInflatedVoxelMarker(obstacles, map_resolution_);
+    makeInflatedVoxelMarker(obstacles, config_.map_resolution);
 
-    makeInflatedVoxelEdgeMarker(obstacles, map_resolution_);
+    makeInflatedVoxelEdgeMarker(obstacles, config_.map_resolution);
 }
 
 // 角度归一化到 [-pi, pi]
@@ -920,7 +1199,7 @@ void TrajectoryAndObstaclesPublisher::control_loop()
     }
 
     const double goal_distance = distance(cur_pose_, final_goal_);
-    if (goal_distance < goal_tolerance_)
+    if (goal_distance < config_.goal_tolerance)
     {
         goal_reached_ = true;
         publish_velocity(0.0, 0.0);
@@ -963,7 +1242,7 @@ void TrajectoryAndObstaclesPublisher::control_loop()
     {
         arc_length += distance(planned_traj[i], planned_traj[i + 1]);
         lookahead = i + 1;
-        if (arc_length >= lookahead_distance_)
+        if (arc_length >= config_.lookahead_distance)
         {
             break;
         }
@@ -973,16 +1252,17 @@ void TrajectoryAndObstaclesPublisher::control_loop()
     const double target_yaw = std::atan2(target.y - cur_pose_.y, target.x - cur_pose_.x);
     const double yaw_error = normalize_angle(target_yaw - cur_pose_.theta);
 
-    const double angular = std::clamp(angular_gain_ * yaw_error, -max_angular_vel_, max_angular_vel_);
+    const double angular = std::clamp(
+        config_.angular_gain * yaw_error, -config_.max_angular_vel, config_.max_angular_vel);
 
     // 朝向偏差过大时原地转向，接近终点时减速。
     double linear = 0.0;
-    if (std::fabs(yaw_error) < heading_tolerance_)
+    if (std::fabs(yaw_error) < config_.heading_tolerance)
     {
-        linear = max_linear_vel_ * (1.0 - 0.5 * std::fabs(yaw_error) / heading_tolerance_);
-        if (slow_down_distance_ > 0.0 && goal_distance < slow_down_distance_)
+        linear = config_.max_linear_vel * (1.0 - 0.5 * std::fabs(yaw_error) / config_.heading_tolerance);
+        if (config_.slow_down_distance > 0.0 && goal_distance < config_.slow_down_distance)
         {
-            linear *= std::max(0.2, goal_distance / slow_down_distance_);
+            linear *= std::max(0.2, goal_distance / config_.slow_down_distance);
         }
     }
 

@@ -23,10 +23,9 @@ namespace scan_planner
   struct PlanParameters
   {
     /* planning algorithm parameters */
-    double max_vel_, max_acc_, max_jerk_; // physical limits
+    double max_vel_, max_acc_;            // physical limits
     double ctrl_pt_dist;                  // distance between adjacient B-spline control points
     double feasibility_tolerance_;        // permitted ratio of vel/acc exceeding limits
-    double planning_horizen_;
 
     /* processing time */
     double time_search_ = 0.0;

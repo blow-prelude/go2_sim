@@ -137,7 +137,7 @@ ros2 launch bringup nav.launch.py x:=1.0 y:=0.5 yaw:=0.3   # 指定重定位初�
 - 仿真默认通过 `params_file` 向 Gazebo 传入 `champ_gazebo/config/gazebo.yaml`（`/clock` 发布频率配置为 200 Hz）。
 - 仿真先在 Gazebo 暂停时配置控制器，恢复物理并确认 MID360 IMU 稳定后报告就绪；组合入口在此之后才启动建图。外部 world 需要使用 ODE 物理引擎。
 - 涉及 Gazebo 的测试或仿真联调，应显式隔离 `ROS_DOMAIN_ID` 与 `GAZEBO_MASTER_URI`，并在结束后清理本次启动的仿真进程，不影响其他会话。
-- `scan_planner` 随工作空间一起由 `./build.sh` 编译，无需独立工作空间。仿真与 SLAM 运行后，`ros2 launch scan_planner scan_planner.launch.py` 默认以 TF `map -> body` 取位姿、以 `/fastlio2/world_cloud` 取障碍物；仅跑 FASTLIO2 无 PGO 时传 `frame_id:=lidar`，需要纯 RViz 手点输入时传 `use_tf_pose:=false use_obstacle_cloud:=false`。
+- `scan_planner` 随工作空间一起由 `./build.sh` 编译，无需独立工作空间；所有节点与核心算法参数集中于 `src/nav/scan_planner/config/scan_planner.yaml`（严格 Fail-Fast，数值参数支持运行期 `ros2 param get/set`，详见 `docs/devel/2026-12-13-scan-planner参数配置说明.md`）。仿真与 SLAM 运行后，`ros2 launch scan_planner scan_planner.launch.py` 按该 YAML 启动，可在其中或通过 `params_file:=...` 切换无 PGO（`frames.planning: lidar`）或纯 RViz 手点模式。
 
 ### 测试
 

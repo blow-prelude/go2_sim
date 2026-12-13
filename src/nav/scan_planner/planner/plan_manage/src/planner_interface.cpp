@@ -13,14 +13,46 @@ namespace scan_planner
 
     }
 
-    void PlannerInterface::initParam(double max_vel,double max_acc,double max_jerk)
+    void PlannerInterface::init(const PlannerConfig &config)
+    {
+        pp_.max_vel_ = config.max_vel;
+        pp_.max_acc_ = config.max_acc;
+        pp_.ctrl_pt_dist = config.ctrl_pt_dist;
+        pp_.feasibility_tolerance_ = config.feasibility_tolerance;
+
+        grid_map_ = std::make_shared<plan_env::GridMap>(config.grid_map);
+
+        BsplineOptimizerConfig opt_config = config.optimizer;
+        opt_config.max_vel = config.max_vel;
+        opt_config.max_acc = config.max_acc;
+
+        bspline_optimizer_rebound_.reset(new BsplineOptimizer);
+        bspline_optimizer_rebound_->setParam(opt_config);
+        bspline_optimizer_rebound_->setEnvironment(grid_map_);
+        bspline_optimizer_rebound_->a_star_.reset(new AStar);
+        bspline_optimizer_rebound_->a_star_->initGridMap(grid_map_, Eigen::Vector3i(100, 100, 100));
+    }
+
+    void PlannerInterface::updatePlannerParams(
+        double max_vel, double max_acc, double ctrl_pt_dist,
+        double feasibility_tolerance,
+        const BsplineOptimizerConfig &opt_config)
     {
         pp_.max_vel_ = max_vel;
         pp_.max_acc_ = max_acc;
-        pp_.max_jerk_ = max_jerk;
-        pp_.feasibility_tolerance_ = 0.05;
-        pp_.ctrl_pt_dist = 0.2;
-        pp_.planning_horizen_ = 7.0;
+        pp_.ctrl_pt_dist = ctrl_pt_dist;
+        pp_.feasibility_tolerance_ = feasibility_tolerance;
+
+        BsplineOptimizerConfig synced_opt = opt_config;
+        synced_opt.max_vel = max_vel;
+        synced_opt.max_acc = max_acc;
+        bspline_optimizer_rebound_->setParam(synced_opt);
+    }
+
+    void PlannerInterface::updateGridMapConfig(const plan_env::GridMapConfig &map_config)
+    {
+        // 原地重建 GridMap，保持 PlannerInterface、BsplineOptimizer 与 AStar 持有同一指针实例。
+        grid_map_->init(map_config);
     }
 
     void PlannerInterface::setGridMapPos(PathPoint& cur_pose)
@@ -61,33 +93,6 @@ namespace scan_planner
 
       points.front()(2) = start_z;
       points.back()(2) = target_z;
-    }
-    
-    void PlannerInterface::initEsdfMap(double x_size,double y_size,double z_size,double resolution, Eigen::Vector3d origin,double inflate_values)
-    {
-        std::cout << "x_size =" << x_size << " y_size =" << y_size << " z_size" << z_size << std::endl;
-        std::cout << "resolution =" << resolution << std::endl;
-        std::cout << "origin =" << origin << std::endl;
-        std::cout << "inflate_values =" << inflate_values << std::endl;
-
-        // 1. 配置局部地图和障碍物膨胀形状。
-        plan_env::GridMapConfig config;
-        config.resolution = resolution;                         // 米 / 体素
-        config.local_map_size = Eigen::Vector3d(x_size,y_size, z_size);
-        config.ground_height = 0.0;                      // 局部地图最小 z
-        config.inflation_radius = inflate_values;        // XY 平面圆柱半径
-        config.inflation_z_up = 0.4;                     // 从障碍物体素向上膨胀高度
-        config.inflation_z_down = 0.2;                   // 从障碍物体素向下膨胀高度
-        config.double_cylinder_offset = 0.35;            // 前后圆柱中心偏移距离
-
-        grid_map_ = std::make_shared<plan_env::GridMap>(config);
-
-
-        bspline_optimizer_rebound_.reset(new BsplineOptimizer);
-        bspline_optimizer_rebound_->setParam();
-        bspline_optimizer_rebound_->setEnvironment(grid_map_);
-        bspline_optimizer_rebound_->a_star_.reset(new AStar);
-        bspline_optimizer_rebound_->a_star_->initGridMap(grid_map_, Eigen::Vector3i(100, 100, 100));
     }
 
     void PlannerInterface::setPathPoint(std::vector<PathPoint> &plan_traj)

@@ -49,33 +49,7 @@
 
 ## 4. 参数
 
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `frame_id` | `map` | 规划坐标系 |
-| `robot_frame` | `body` | 位姿来源 frame |
-| `use_tf_pose` | `true` | 用 TF 更新当前位姿 |
-| `use_obstacle_cloud` | `true` | 用点云替换 RViz 手点障碍物 |
-| `obstacle_cloud_topic` | `/fastlio2/world_cloud` | 障碍物点云话题 |
-| `obstacle_min_z` / `obstacle_max_z` | `0.25` / `1.2` | 障碍物高度过滤（剔除地面与高层结构） |
-| `obstacle_cloud_resolution` | `0.1` | 障碍物二维降采样分辨率 |
-| `max_vel` / `max_acc` / `max_jerk` | `2.0` / `3.0` / `4.0` | 轨迹优化物理约束 |
-| `replan_period` | `1.0` | 两次规划最小间隔，秒 |
-| `map_resolution` | `0.1` | 局部地图体素边长 |
-| `map_x_size` / `map_y_size` / `map_z_size` | `50` / `50` / `5` | 局部地图尺寸（米） |
-| `map_inflate_radius` | `0.5` | 障碍物膨胀半径，Go2 机身半径约 0.35 m |
-| `use_global_path` | `false` | 是否改用全局路径话题作为参考路径 |
-| `local_path_horizon` | `10.0` | 局部规划截取的参考路径长度（米），0 表示使用整条全局路径 |
-| `publish_cmd_vel` | `false` | 是否发布速度指令 |
-| `cmd_vel_topic` | `/cmd_vel` | 速度指令话题 |
-| `cmd_vel_rate` | `20.0` | 跟踪控制频率（Hz） |
-| `lookahead_distance` | `0.6` | 纯追踪前视距离（米） |
-| `goal_tolerance` | `0.35` | 到达终点判定半径（米） |
-| `max_linear_vel` / `max_angular_vel` | `0.6` / `1.0` | 线速度（m/s）与角速度（rad/s）上限 |
-| `angular_gain` | `1.5` | 角速度比例增益 |
-| `heading_tolerance` | `0.8` | 允许边走边转的最大航向误差（rad），超过则原地转向 |
-| `slow_down_distance` | `1.0` | 终点前减速距离（米） |
-
-参数非法时（如 `obstacle_min_z >= obstacle_max_z`、非正尺寸/分辨率）在构造阶段抛出异常，避免以错误配置运行。
+所有节点参数与核心算法参数（B 样条优化权重、安全距离、局部地图膨胀与双圆柱模型等）已统一收拢至 `src/nav/scan_planner/config/scan_planner.yaml`，采用分组命名（`frames` / `inputs` / `obstacle` / `map` / `planner` / `optimizer` / `tracker`），并启用严格 Fail-Fast 校验与运行期 `ros2 param get/set` 动态调参。完整参数表与调参说明见 [2026-12-13-scan-planner参数配置说明.md](./2026-12-13-scan-planner参数配置说明.md)。
 
 ## 5. 规划触发
 
@@ -132,7 +106,7 @@ ros2 launch bringup sim.launch.py rviz:=false
 ros2 launch bringup nav.launch.py
 ```
 
-- `local_planner:=false` 只跑全局规划；`local_max_vel`、`local_inflate_radius` 调整线速度上限与障碍物膨胀半径。
+- `local_planner:=false` 只跑全局规划；局部规划参数统一在 `src/nav/scan_planner/config/scan_planner.yaml` 调整（或通过 `local_planner_config:=<path>` 指定自定义 YAML），也支持运行期 `ros2 param set` 动态调节数值参数。
 - 只适配 Go2：使用 `base_link`/`body` 链与 `/cmd_vel` 入口；Go2w 未接入局部规划。
 
 ### 9.4 验证

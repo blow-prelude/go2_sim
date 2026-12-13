@@ -44,6 +44,17 @@ namespace scan_planner
     }
   };
 
+  struct BsplineOptimizerConfig
+  {
+    double lambda_smooth;
+    double lambda_collision;
+    double lambda_feasibility;
+    double lambda_fitness;
+    double dist0;
+    double max_vel;
+    double max_acc;
+  };
+
   class BsplineOptimizer
   {
 
@@ -53,7 +64,7 @@ namespace scan_planner
 
     /* main API */
     void setEnvironment(const GridMap::Ptr &env);
-    void setParam();
+    void setParam(const BsplineOptimizerConfig &config);
     Eigen::MatrixXd BsplineOptimizeTraj(const Eigen::MatrixXd &points, const double &ts,
                                         const int &cost_function, int max_num_id, int max_time_id);
 

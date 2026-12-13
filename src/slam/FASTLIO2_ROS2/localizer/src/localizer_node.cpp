@@ -1,6 +1,8 @@
 #include <queue>
 #include <mutex>
 #include <filesystem>
+#include <stdexcept>
+#include <string>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -20,6 +22,15 @@
 
 using namespace std::chrono_literals;
 
+constexpr double kRadToDeg = 57.29577951308232;
+
+template <typename T>
+T yamlValue(const YAML::Node &config, const std::string &key, const T &fallback)
+{
+    const YAML::Node value = config[key];
+    return value ? value.as<T>() : fallback;
+}
+
 struct NodeConfig
 {
     std::string cloud_topic = "/fastlio2/body_cloud";
@@ -27,16 +38,19 @@ struct NodeConfig
     std::string map_frame = "map";
     std::string local_frame = "lidar";
     double update_hz = 1.0;
+    double track_max_delta_trans = 0.30;
+    double track_max_delta_deg = 10.0;
+    int max_align_failures = 5;
 };
 
 struct NodeState
 {
     std::mutex message_mutex;
-    std::mutex service_mutex;
 
     bool message_received = false;
     bool service_received = false;
     bool localize_success = false;
+    int align_failures = 0;
     rclcpp::Time last_send_tf_time = rclcpp::Clock().now();
     builtin_interfaces::msg::Time last_message_time;
     CloudType::Ptr last_cloud = std::make_shared<CloudType>();
@@ -79,84 +93,143 @@ public:
         this->declare_parameter("config_path", "");
         std::string config_path;
         this->get_parameter<std::string>("config_path", config_path);
+        if (config_path.empty())
+            throw std::invalid_argument("config_path must not be empty");
         YAML::Node config = YAML::LoadFile(config_path);
         if (!config)
-        {
-            RCLCPP_WARN(this->get_logger(), "FAIL TO LOAD YAML FILE!");
-            return;
-        }
+            throw std::invalid_argument("cannot load localizer config: " + config_path);
         RCLCPP_INFO(this->get_logger(), "LOAD FROM YAML CONFIG PATH: %s", config_path.c_str());
 
-        m_config.cloud_topic = config["cloud_topic"].as<std::string>();
-        m_config.odom_topic = config["odom_topic"].as<std::string>();
-        m_config.map_frame = config["map_frame"].as<std::string>();
-        m_config.local_frame = config["local_frame"].as<std::string>();
-        m_config.update_hz = config["update_hz"].as<double>();
+        m_config.cloud_topic = yamlValue(config, "cloud_topic", m_config.cloud_topic);
+        m_config.odom_topic = yamlValue(config, "odom_topic", m_config.odom_topic);
+        m_config.map_frame = yamlValue(config, "map_frame", m_config.map_frame);
+        m_config.local_frame = yamlValue(config, "local_frame", m_config.local_frame);
+        m_config.update_hz = yamlValue(config, "update_hz", m_config.update_hz);
+        m_config.track_max_delta_trans = yamlValue(config, "track_max_delta_trans", m_config.track_max_delta_trans);
+        m_config.track_max_delta_deg = yamlValue(config, "track_max_delta_deg", m_config.track_max_delta_deg);
+        m_config.max_align_failures = yamlValue(config, "max_align_failures", m_config.max_align_failures);
 
-        m_localizer_config.rough_scan_resolution = config["rough_scan_resolution"].as<double>();
-        m_localizer_config.rough_map_resolution = config["rough_map_resolution"].as<double>();
-        m_localizer_config.rough_max_iteration = config["rough_max_iteration"].as<int>();
-        m_localizer_config.rough_score_thresh = config["rough_score_thresh"].as<double>();
+        m_localizer_config.rough_scan_resolution = yamlValue(config, "rough_scan_resolution", m_localizer_config.rough_scan_resolution);
+        m_localizer_config.rough_map_resolution = yamlValue(config, "rough_map_resolution", m_localizer_config.rough_map_resolution);
+        m_localizer_config.rough_max_iteration = yamlValue(config, "rough_max_iteration", m_localizer_config.rough_max_iteration);
+        m_localizer_config.rough_score_thresh = yamlValue(config, "rough_score_thresh", m_localizer_config.rough_score_thresh);
 
-        m_localizer_config.refine_scan_resolution = config["refine_scan_resolution"].as<double>();
-        m_localizer_config.refine_map_resolution = config["refine_map_resolution"].as<double>();
-        m_localizer_config.refine_max_iteration = config["refine_max_iteration"].as<int>();
-        m_localizer_config.refine_score_thresh = config["refine_score_thresh"].as<double>();
+        m_localizer_config.refine_scan_resolution = yamlValue(config, "refine_scan_resolution", m_localizer_config.refine_scan_resolution);
+        m_localizer_config.refine_map_resolution = yamlValue(config, "refine_map_resolution", m_localizer_config.refine_map_resolution);
+        m_localizer_config.refine_max_iteration = yamlValue(config, "refine_max_iteration", m_localizer_config.refine_max_iteration);
+        m_localizer_config.refine_score_thresh = yamlValue(config, "refine_score_thresh", m_localizer_config.refine_score_thresh);
+
+        m_localizer_config.init_probe_xy_m = yamlValue(config, "init_probe_xy_m", m_localizer_config.init_probe_xy_m);
+        m_localizer_config.init_probe_yaw_deg = yamlValue(config, "init_probe_yaw_deg", m_localizer_config.init_probe_yaw_deg);
+        m_localizer_config.init_ambiguity_score_delta = yamlValue(config, "init_ambiguity_score_delta", m_localizer_config.init_ambiguity_score_delta);
+
+        if (m_config.update_hz <= 0 || m_config.track_max_delta_trans <= 0 ||
+            m_config.track_max_delta_deg <= 0 || m_config.max_align_failures <= 0 ||
+            m_localizer_config.init_probe_xy_m <= 0 || m_localizer_config.init_probe_yaw_deg <= 0 ||
+            m_localizer_config.init_ambiguity_score_delta <= 0)
+            throw std::invalid_argument("localizer config has non-positive update or limit parameters");
     }
     void timerCB()
     {
-        if (!m_state.message_received)
-            return;
-
-        rclcpp::Duration diff = rclcpp::Clock().now() - m_state.last_send_tf_time;
-
-        bool update_tf = diff.seconds() > (1.0 / m_config.update_hz) && m_state.message_received;
-
-        if (!update_tf)
         {
-            sendBroadCastTF(m_state.last_message_time);
-            return;
+            std::lock_guard<std::mutex> lock(m_state.message_mutex);
+            if (!m_state.message_received)
+                return;
         }
 
+        rclcpp::Duration diff = rclcpp::Clock().now() - m_state.last_send_tf_time;
+        if (diff.seconds() <= 1.0 / m_config.update_hz)
+        {
+            builtin_interfaces::msg::Time stamp;
+            {
+                std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                stamp = m_state.last_message_time;
+            }
+            sendBroadCastTF(stamp);
+            return;
+        }
         m_state.last_send_tf_time = rclcpp::Clock().now();
 
         M4F initial_guess = M4F::Identity();
-        if (m_state.service_received)
-        {
-            std::lock_guard<std::mutex>(m_state.service_mutex);
-            initial_guess = m_state.initial_guess;
-            // m_state.service_received = false;
-        }
-        else
-        {
-            std::lock_guard<std::mutex>(m_state.message_mutex);
-            initial_guess.block<3, 3>(0, 0) = (m_state.last_offset_r * m_state.last_r).cast<float>();
-            initial_guess.block<3, 1>(0, 3) = (m_state.last_offset_r * m_state.last_t + m_state.last_offset_t).cast<float>();
-        }
-
+        bool service_received = false;
+        bool localized_before = false;
         M3D current_local_r;
         V3D current_local_t;
         builtin_interfaces::msg::Time current_time;
         {
-            std::lock_guard<std::mutex>(m_state.message_mutex);
+            std::lock_guard<std::mutex> lock(m_state.message_mutex);
+            service_received = m_state.service_received;
+            localized_before = m_state.localize_success;
+            if (service_received)
+                initial_guess = m_state.initial_guess;
+            else
+            {
+                initial_guess.block<3, 3>(0, 0) = (m_state.last_offset_r * m_state.last_r).cast<float>();
+                initial_guess.block<3, 1>(0, 3) = (m_state.last_offset_r * m_state.last_t + m_state.last_offset_t).cast<float>();
+            }
             current_local_r = m_state.last_r;
             current_local_t = m_state.last_t;
             current_time = m_state.last_message_time;
             m_localizer->setInput(m_state.last_cloud);
         }
 
-        bool result = m_localizer->align(initial_guess);
-        if (result)
+        bool result = m_localizer->align(initial_guess, service_received);
+        const AlignDiagnostics &diag = m_localizer->diagnostics();
+        if (!result)
+        {
+            int failures = 0;
+            {
+                std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                failures = ++m_state.align_failures;
+            }
+            RCLCPP_WARN_THROTTLE(this->get_logger(), *get_clock(), 1000,
+                "[reloc] event=align_fail stage=%s reason=%s score=%.6f thresh=%.3f count=%d limit=%d",
+                diag.stage.c_str(), diag.reason.c_str(), diag.score, diag.thresh,
+                failures, m_config.max_align_failures);
+            if (failures >= m_config.max_align_failures)
+            {
+                RCLCPP_ERROR(this->get_logger(), "[reloc] event=fail_limit count=%d limit=%d",
+                             failures, m_config.max_align_failures);
+                std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                m_state.service_received = false;
+                m_state.align_failures = 0;
+            }
+        }
+        else
         {
             M3D map_body_r = initial_guess.block<3, 3>(0, 0).cast<double>();
             V3D map_body_t = initial_guess.block<3, 1>(0, 3).cast<double>();
-            m_state.last_offset_r = map_body_r * current_local_r.transpose();
-            m_state.last_offset_t = -map_body_r * current_local_r.transpose() * current_local_t + map_body_t;
-            if (!m_state.localize_success && m_state.service_received)
+            M3D next_r = map_body_r * current_local_r.transpose();
+            V3D next_t = -map_body_r * current_local_r.transpose() * current_local_t + map_body_t;
+            double dt = 0.0;
+            double dyaw_deg = 0.0;
             {
-                std::lock_guard<std::mutex>(m_state.service_mutex);
-                m_state.localize_success = true;
-                m_state.service_received = false;
+                std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                dt = (next_t - m_state.last_offset_t).norm();
+                dyaw_deg = Eigen::AngleAxisd(m_state.last_offset_r.transpose() * next_r).angle() * kRadToDeg;
+            }
+            // The initial fix legitimately jumps from identity to the map pose.
+            if (!localized_before || service_received ||
+                (dt <= m_config.track_max_delta_trans && dyaw_deg <= m_config.track_max_delta_deg))
+            {
+                {
+                    std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                    m_state.last_offset_r = next_r;
+                    m_state.last_offset_t = next_t;
+                    m_state.align_failures = 0;
+                    m_state.localize_success = true;
+                    m_state.service_received = false;
+                }
+                RCLCPP_INFO(this->get_logger(),
+                    "[reloc] event=align_ok dt=%.3f dyaw=%.2f rough=%.6f refine=%.6f off_t=%.3f,%.3f,%.3f",
+                    dt, dyaw_deg, diag.rough_score, diag.refine_score, next_t.x(), next_t.y(), next_t.z());
+            }
+            else
+            {
+                RCLCPP_WARN(this->get_logger(),
+                    "[reloc] event=offset_rejected dt=%.3f dyaw=%.2f limit_t=%.3f limit_deg=%.2f rough=%.6f refine=%.6f",
+                    dt, dyaw_deg, m_config.track_max_delta_trans, m_config.track_max_delta_deg,
+                    diag.rough_score, diag.refine_score);
             }
         }
         sendBroadCastTF(current_time);
@@ -165,7 +238,7 @@ public:
     void syncCB(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud_msg, const nav_msgs::msg::Odometry::ConstSharedPtr &odom_msg)
     {
 
-        std::lock_guard<std::mutex>(m_state.message_mutex);
+        std::lock_guard<std::mutex> lock(m_state.message_mutex);
 
         pcl::fromROSMsg(*cloud_msg, *m_state.last_cloud);
 
@@ -185,21 +258,24 @@ public:
         }
     }
 
-    void sendBroadCastTF(builtin_interfaces::msg::Time &time)
+    void sendBroadCastTF(const builtin_interfaces::msg::Time &time)
     {
         geometry_msgs::msg::TransformStamped transformStamped;
-        transformStamped.header.frame_id = m_config.map_frame;
-        transformStamped.child_frame_id = m_config.local_frame;
-        transformStamped.header.stamp = time;
-        Eigen::Quaterniond q(m_state.last_offset_r);
-        V3D t = m_state.last_offset_t;
-        transformStamped.transform.translation.x = t.x();
-        transformStamped.transform.translation.y = t.y();
-        transformStamped.transform.translation.z = t.z();
-        transformStamped.transform.rotation.x = q.x();
-        transformStamped.transform.rotation.y = q.y();
-        transformStamped.transform.rotation.z = q.z();
-        transformStamped.transform.rotation.w = q.w();
+        {
+            std::lock_guard<std::mutex> lock(m_state.message_mutex);
+            transformStamped.header.frame_id = m_config.map_frame;
+            transformStamped.child_frame_id = m_config.local_frame;
+            transformStamped.header.stamp = time;
+            Eigen::Quaterniond q(m_state.last_offset_r);
+            V3D t = m_state.last_offset_t;
+            transformStamped.transform.translation.x = t.x();
+            transformStamped.transform.translation.y = t.y();
+            transformStamped.transform.translation.z = t.z();
+            transformStamped.transform.rotation.x = q.x();
+            transformStamped.transform.rotation.y = q.y();
+            transformStamped.transform.rotation.z = q.z();
+            transformStamped.transform.rotation.w = q.w();
+        }
         m_tf_broadcaster->sendTransform(transformStamped);
     }
 
@@ -212,11 +288,15 @@ public:
         float yaw = request->yaw;
         float roll = request->roll;
         float pitch = request->pitch;
+        RCLCPP_INFO(this->get_logger(),
+            "[reloc] event=service pcd=%s x=%.3f y=%.3f z=%.3f yaw=%.4f pitch=%.4f roll=%.4f",
+            pcd_path.c_str(), x, y, z, yaw, pitch, roll);
 
         if (!std::filesystem::exists(pcd_path))
         {
             response->success = false;
             response->message = "pcd file not found";
+            RCLCPP_ERROR(this->get_logger(), "[reloc] event=map_failed reason=pcd_not_found path=%s", pcd_path.c_str());
             return;
         }
 
@@ -228,15 +308,19 @@ public:
         {
             response->success = false;
             response->message = "load map failed";
+            RCLCPP_ERROR(this->get_logger(), "[reloc] event=map_failed reason=load_failed path=%s", pcd_path.c_str());
             return;
         }
+        RCLCPP_INFO(this->get_logger(), "[reloc] event=map_loaded points=%zu rough=%zu refine=%zu",
+                    m_localizer->mapPoints(), m_localizer->roughMap()->size(), m_localizer->refineMap()->size());
         {
-            std::lock_guard<std::mutex>(m_state.message_mutex);
+            std::lock_guard<std::mutex> lock(m_state.message_mutex);
             m_state.initial_guess.setIdentity();
             m_state.initial_guess.block<3, 3>(0, 0) = (yaw_angle * roll_angle * pitch_angle).toRotationMatrix().cast<float>();
             m_state.initial_guess.block<3, 1>(0, 3) = V3F(x, y, z);
             m_state.service_received = true;
             m_state.localize_success = false;
+            m_state.align_failures = 0;
         }
 
         response->success = true;
@@ -246,7 +330,7 @@ public:
 
     void relocCheckCB(const std::shared_ptr<interface::srv::IsValid::Request> request, std::shared_ptr<interface::srv::IsValid::Response> response)
     {
-        std::lock_guard<std::mutex>(m_state.service_mutex);
+        std::lock_guard<std::mutex> lock(m_state.message_mutex);
         if (request->code == 1)
             response->valid = true;
         else
@@ -285,7 +369,16 @@ private:
 int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
-    rclcpp::spin(std::make_shared<LocalizerNode>());
+    try
+    {
+        rclcpp::spin(std::make_shared<LocalizerNode>());
+    }
+    catch (const std::exception &error)
+    {
+        RCLCPP_ERROR(rclcpp::get_logger("localizer_node"), "%s", error.what());
+        rclcpp::shutdown();
+        return 1;
+    }
     rclcpp::shutdown();
     return 0;
 }

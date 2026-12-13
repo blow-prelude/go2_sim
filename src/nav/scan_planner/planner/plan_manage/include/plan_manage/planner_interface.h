@@ -38,6 +38,16 @@ struct ObstacleInfo
     float y;
 };
 
+struct PlannerConfig
+{
+    double max_vel;
+    double max_acc;
+    double ctrl_pt_dist;
+    double feasibility_tolerance;
+    plan_env::GridMapConfig grid_map;
+    BsplineOptimizerConfig optimizer;
+};
+
 class PlannerInterface
 {
 public:
@@ -46,10 +56,12 @@ public:
     PlannerInterface();
     ~PlannerInterface();
 
-    void initParam(double max_vel, double max_acc, double max_jerk);
-    void initEsdfMap(double x_size, double y_size, double z_size,
-                     double resolution, Eigen::Vector3d org,
-                     double inflate_values);
+    void init(const PlannerConfig &config);
+    void updatePlannerParams(
+        double max_vel, double max_acc, double ctrl_pt_dist,
+        double feasibility_tolerance,
+        const BsplineOptimizerConfig &opt_config);
+    void updateGridMapConfig(const plan_env::GridMapConfig &map_config);
     void setPathPoint(std::vector<PathPoint> &plan_traj);
     void setObstacles(std::vector<ObstacleInfo> &obstacle);
     void makePlan();

@@ -19,7 +19,6 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogI
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 from . import slam
@@ -52,34 +51,38 @@ def _map_dir(context):
 
 
 def _local_planner_actions(context, use_sim_time):
-    """Go2 局部规划：SCAN-Planner 跟踪 /pct_path，并把速度指令发到 /cmd_vel。"""
+    """Go2 局部规划：SCAN-Planner 跟踪 /pct_path，并把速度指令发到 /cmd_vel。
+
+    数值参数全部来自 scan_planner 的 config/scan_planner.yaml（或 local_planner_config）；
+    这里只覆盖集成层的坐标系、话题与模式开关。
+    """
     frame_id = LaunchConfiguration('frame_id').perform(context)
+    custom_config = LaunchConfiguration('local_planner_config').perform(context).strip()
+    if custom_config:
+        params_path = Path(custom_config).expanduser().resolve()
+    else:
+        params_path = share('scan_planner') / 'config' / 'scan_planner.yaml'
+    if not params_path.is_file():
+        raise RuntimeError(f'SCAN-Planner 参数文件不存在: {params_path}')
+    params_file = str(params_path)
     return [
-        LogInfo(msg=f'局部规划：SCAN-Planner（{frame_id} -> body，输出 /cmd_vel）'),
+        LogInfo(msg=f'局部规划：SCAN-Planner（{frame_id} -> body，输出 /cmd_vel，配置 {params_file}）'),
         Node(
             package='scan_planner', executable='motion_plan', output='screen',
-            parameters=[{
+            parameters=[params_file, {
                 # 坐标系契约：全局与局部规划共用 map，SLAM 链末端为 body。
                 'use_sim_time': use_sim_time,
-                'frame_id': frame_id,
-                'robot_frame': 'body',
-                'use_tf_pose': True,
+                'frames.planning': frame_id,
+                'frames.robot': 'body',
+                'frames.use_tf_pose': True,
                 # 全局路径来自 pct_planner，障碍物来自实时 LIO 世界点云。
-                'use_global_path': True,
-                'global_path_topic': '/pct_path',
-                'use_obstacle_cloud': True,
-                'obstacle_cloud_topic': '/fastlio2/world_cloud',
-                'obstacle_min_z': 0.2,
-                'obstacle_max_z': 1.2,
+                'inputs.use_global_path': True,
+                'inputs.global_path_topic': '/pct_path',
+                'inputs.use_obstacle_cloud': True,
+                'inputs.obstacle_cloud_topic': '/fastlio2/world_cloud',
                 # 控制输出：跟踪局部轨迹，发布 Twist 给 Go2 控制器入口。
-                'publish_cmd_vel': True,
-                'cmd_vel_topic': '/cmd_vel',
-                'replan_period': 0.5,
-                'local_path_horizon': 10.0,
-                'map_inflate_radius': ParameterValue(
-                    LaunchConfiguration('local_inflate_radius'), value_type=float),
-                'max_linear_vel': ParameterValue(
-                    LaunchConfiguration('local_max_vel'), value_type=float),
+                'tracker.publish_cmd_vel': True,
+                'tracker.cmd_vel_topic': '/cmd_vel',
             }],
         ),
     ]
@@ -163,11 +166,8 @@ def arguments():
             'local_planner', default_value='true',
             description='是否启动 SCAN-Planner 局部规划（仅 Go2：/pct_path -> /cmd_vel）'),
         DeclareLaunchArgument(
-            'local_max_vel', default_value='0.6',
-            description='局部规划线速度上限（m/s）'),
-        DeclareLaunchArgument(
-            'local_inflate_radius', default_value='0.4',
-            description='局部障碍物膨胀半径（m），Go2 机身半宽约 0.35 m'),
+            'local_planner_config', default_value='',
+            description='SCAN-Planner 参数 YAML 路径（默认 scan_planner/config/scan_planner.yaml）'),
         DeclareLaunchArgument(
             'relocalize', default_value='true',
             description='是否用下方初始位姿触发一次重定位'),
