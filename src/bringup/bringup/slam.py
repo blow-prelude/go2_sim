@@ -11,11 +11,11 @@ from launch_ros.substitutions import FindPackageShare
 from .launch_utils import after_success, enabled, file_argument
 
 
-def lio_actions(context):
+def lio_actions(context, *, output='screen'):
     time_params = {'use_sim_time': enabled(context, 'use_sim_time')}
     lio_config = file_argument(context, 'lio_config')
     return [Node(
-        package='fastlio2', executable='lio_node', namespace='fastlio2', output='screen',
+        package='fastlio2', executable='lio_node', namespace='fastlio2', output=output,
         parameters=[time_params, {'config_path': lio_config, 'imu_acc_scale': 1.0}],
         on_exit=after_success('lio_node'),
     )]

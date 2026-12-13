@@ -41,6 +41,8 @@ struct NodeConfig
     double track_max_delta_trans = 0.30;
     double track_max_delta_deg = 10.0;
     int max_align_failures = 5;
+    double recovery_score_thresh = 0.03;
+    int recovery_confirm_count = 2;
 };
 
 struct NodeState
@@ -50,14 +52,19 @@ struct NodeState
     bool message_received = false;
     bool service_received = false;
     bool localize_success = false;
+    bool recovery_search = false;
+    bool has_align_time = false;
     int align_failures = 0;
-    rclcpp::Time last_send_tf_time = rclcpp::Clock().now();
+    int recovery_hits = 0;
+    rclcpp::Time last_align_time;
     builtin_interfaces::msg::Time last_message_time;
     CloudType::Ptr last_cloud = std::make_shared<CloudType>();
-    M3D last_r;                          // localmap_body_r
-    V3D last_t;                          // localmap_body_t
-    M3D last_offset_r = M3D::Identity(); // map_localmap_r
-    V3D last_offset_t = V3D::Zero();     // map_localmap_t
+    M3D last_r = M3D::Identity();            // localmap_body_r
+    V3D last_t = V3D::Zero();                // localmap_body_t
+    M3D last_offset_r = M3D::Identity();     // map_localmap_r
+    V3D last_offset_t = V3D::Zero();         // map_localmap_t
+    M3D recovery_cand_r = M3D::Identity();
+    V3D recovery_cand_t = V3D::Zero();
     M4F initial_guess = M4F::Identity();
 };
 
@@ -68,6 +75,7 @@ public:
     {
         RCLCPP_INFO(this->get_logger(), "Localizer Node Started");
         loadParameters();
+        m_state.last_align_time = this->get_clock()->now();
         rclcpp::QoS qos = rclcpp::QoS(10);
         m_cloud_sub.subscribe(this, m_config.cloud_topic, qos.get_rmw_qos_profile());
         m_odom_sub.subscribe(this, m_config.odom_topic, qos.get_rmw_qos_profile());
@@ -108,16 +116,22 @@ public:
         m_config.track_max_delta_trans = yamlValue(config, "track_max_delta_trans", m_config.track_max_delta_trans);
         m_config.track_max_delta_deg = yamlValue(config, "track_max_delta_deg", m_config.track_max_delta_deg);
         m_config.max_align_failures = yamlValue(config, "max_align_failures", m_config.max_align_failures);
+        m_config.recovery_score_thresh = yamlValue(config, "recovery_score_thresh", m_config.recovery_score_thresh);
+        m_config.recovery_confirm_count = yamlValue(config, "recovery_confirm_count", m_config.recovery_confirm_count);
 
         m_localizer_config.rough_scan_resolution = yamlValue(config, "rough_scan_resolution", m_localizer_config.rough_scan_resolution);
         m_localizer_config.rough_map_resolution = yamlValue(config, "rough_map_resolution", m_localizer_config.rough_map_resolution);
         m_localizer_config.rough_max_iteration = yamlValue(config, "rough_max_iteration", m_localizer_config.rough_max_iteration);
         m_localizer_config.rough_score_thresh = yamlValue(config, "rough_score_thresh", m_localizer_config.rough_score_thresh);
+        m_localizer_config.rough_max_correspondence_distance = yamlValue(
+            config, "rough_max_correspondence_distance", m_localizer_config.rough_max_correspondence_distance);
 
         m_localizer_config.refine_scan_resolution = yamlValue(config, "refine_scan_resolution", m_localizer_config.refine_scan_resolution);
         m_localizer_config.refine_map_resolution = yamlValue(config, "refine_map_resolution", m_localizer_config.refine_map_resolution);
         m_localizer_config.refine_max_iteration = yamlValue(config, "refine_max_iteration", m_localizer_config.refine_max_iteration);
         m_localizer_config.refine_score_thresh = yamlValue(config, "refine_score_thresh", m_localizer_config.refine_score_thresh);
+        m_localizer_config.refine_max_correspondence_distance = yamlValue(
+            config, "refine_max_correspondence_distance", m_localizer_config.refine_max_correspondence_distance);
 
         m_localizer_config.init_probe_xy_m = yamlValue(config, "init_probe_xy_m", m_localizer_config.init_probe_xy_m);
         m_localizer_config.init_probe_yaw_deg = yamlValue(config, "init_probe_yaw_deg", m_localizer_config.init_probe_yaw_deg);
@@ -125,6 +139,10 @@ public:
 
         if (m_config.update_hz <= 0 || m_config.track_max_delta_trans <= 0 ||
             m_config.track_max_delta_deg <= 0 || m_config.max_align_failures <= 0 ||
+            m_config.recovery_score_thresh <= 0 || m_config.recovery_confirm_count <= 0 ||
+            m_localizer_config.rough_max_iteration <= 0 || m_localizer_config.refine_max_iteration <= 0 ||
+            m_localizer_config.rough_max_correspondence_distance <= 0 ||
+            m_localizer_config.refine_max_correspondence_distance <= 0 ||
             m_localizer_config.init_probe_xy_m <= 0 || m_localizer_config.init_probe_yaw_deg <= 0 ||
             m_localizer_config.init_ambiguity_score_delta <= 0)
             throw std::invalid_argument("localizer config has non-positive update or limit parameters");
@@ -137,35 +155,49 @@ public:
                 return;
         }
 
-        rclcpp::Duration diff = rclcpp::Clock().now() - m_state.last_send_tf_time;
-        if (diff.seconds() <= 1.0 / m_config.update_hz)
+        const rclcpp::Time now = this->get_clock()->now();
+        if (m_state.has_align_time)
         {
-            builtin_interfaces::msg::Time stamp;
+            if (now < m_state.last_align_time)
             {
-                std::lock_guard<std::mutex> lock(m_state.message_mutex);
-                stamp = m_state.last_message_time;
+                m_state.last_align_time = now;
             }
-            sendBroadCastTF(stamp);
-            return;
+            else if ((now - m_state.last_align_time).seconds() < 1.0 / m_config.update_hz)
+            {
+                builtin_interfaces::msg::Time stamp;
+                {
+                    std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                    stamp = m_state.last_message_time;
+                }
+                sendBroadCastTF(stamp);
+                return;
+            }
         }
-        m_state.last_send_tf_time = rclcpp::Clock().now();
+        m_state.last_align_time = now;
+        m_state.has_align_time = true;
 
         M4F initial_guess = M4F::Identity();
         bool service_received = false;
         bool localized_before = false;
+        bool recovery_search = false;
         M3D current_local_r;
         V3D current_local_t;
+        M3D pred_body_r = M3D::Identity();
+        V3D pred_body_t = V3D::Zero();
         builtin_interfaces::msg::Time current_time;
         {
             std::lock_guard<std::mutex> lock(m_state.message_mutex);
             service_received = m_state.service_received;
             localized_before = m_state.localize_success;
+            recovery_search = m_state.recovery_search;
+            pred_body_r = m_state.last_offset_r * m_state.last_r;
+            pred_body_t = m_state.last_offset_r * m_state.last_t + m_state.last_offset_t;
             if (service_received)
                 initial_guess = m_state.initial_guess;
             else
             {
-                initial_guess.block<3, 3>(0, 0) = (m_state.last_offset_r * m_state.last_r).cast<float>();
-                initial_guess.block<3, 1>(0, 3) = (m_state.last_offset_r * m_state.last_t + m_state.last_offset_t).cast<float>();
+                initial_guess.block<3, 3>(0, 0) = pred_body_r.cast<float>();
+                initial_guess.block<3, 1>(0, 3) = pred_body_t.cast<float>();
             }
             current_local_r = m_state.last_r;
             current_local_t = m_state.last_t;
@@ -173,13 +205,15 @@ public:
             m_localizer->setInput(m_state.last_cloud);
         }
 
-        bool result = m_localizer->align(initial_guess, service_received);
+        const bool result = m_localizer->align(
+            initial_guess, service_received || recovery_search, service_received);
         const AlignDiagnostics &diag = m_localizer->diagnostics();
         if (!result)
         {
             int failures = 0;
             {
                 std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                m_state.recovery_hits = 0;
                 failures = ++m_state.align_failures;
             }
             RCLCPP_WARN_THROTTLE(this->get_logger(), *get_clock(), 1000,
@@ -191,45 +225,130 @@ public:
                 RCLCPP_ERROR(this->get_logger(), "[reloc] event=fail_limit count=%d limit=%d",
                              failures, m_config.max_align_failures);
                 std::lock_guard<std::mutex> lock(m_state.message_mutex);
-                m_state.service_received = false;
+                if (m_state.service_received)
+                    m_state.service_received = false;
+                else if (m_state.localize_success)
+                    m_state.recovery_search = true;
                 m_state.align_failures = 0;
             }
         }
         else
         {
-            M3D map_body_r = initial_guess.block<3, 3>(0, 0).cast<double>();
-            V3D map_body_t = initial_guess.block<3, 1>(0, 3).cast<double>();
-            M3D next_r = map_body_r * current_local_r.transpose();
-            V3D next_t = -map_body_r * current_local_r.transpose() * current_local_t + map_body_t;
-            double dt = 0.0;
-            double dyaw_deg = 0.0;
-            {
-                std::lock_guard<std::mutex> lock(m_state.message_mutex);
-                dt = (next_t - m_state.last_offset_t).norm();
-                dyaw_deg = Eigen::AngleAxisd(m_state.last_offset_r.transpose() * next_r).angle() * kRadToDeg;
-            }
+            const M3D map_body_r = initial_guess.block<3, 3>(0, 0).cast<double>();
+            const V3D map_body_t = initial_guess.block<3, 1>(0, 3).cast<double>();
+            const M3D next_r = map_body_r * current_local_r.transpose();
+            const V3D next_t = -next_r * current_local_t + map_body_t;
+            const double dt = (map_body_t - pred_body_t).norm();
+            const double drot_deg = Eigen::AngleAxisd(pred_body_r.transpose() * map_body_r).angle() * kRadToDeg;
+
             // The initial fix legitimately jumps from identity to the map pose.
             if (!localized_before || service_received ||
-                (dt <= m_config.track_max_delta_trans && dyaw_deg <= m_config.track_max_delta_deg))
+                (dt <= m_config.track_max_delta_trans && drot_deg <= m_config.track_max_delta_deg))
             {
                 {
                     std::lock_guard<std::mutex> lock(m_state.message_mutex);
                     m_state.last_offset_r = next_r;
                     m_state.last_offset_t = next_t;
                     m_state.align_failures = 0;
+                    m_state.recovery_hits = 0;
+                    m_state.recovery_search = false;
                     m_state.localize_success = true;
                     m_state.service_received = false;
                 }
                 RCLCPP_INFO(this->get_logger(),
-                    "[reloc] event=align_ok dt=%.3f dyaw=%.2f rough=%.6f refine=%.6f off_t=%.3f,%.3f,%.3f",
-                    dt, dyaw_deg, diag.rough_score, diag.refine_score, next_t.x(), next_t.y(), next_t.z());
+                    "[reloc] event=align_ok dt=%.3f drot=%.2f rough=%.6f refine=%.6f off_t=%.3f,%.3f,%.3f",
+                    dt, drot_deg, diag.rough_score, diag.refine_score, next_t.x(), next_t.y(), next_t.z());
+            }
+            else if (diag.refine_score <= m_config.recovery_score_thresh)
+            {
+                bool recovered = false;
+                bool hit_fail_limit = false;
+                int hits = 0;
+                int failures = 0;
+                {
+                    std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                    if (m_state.recovery_hits > 0)
+                    {
+                        const M3D cand_body_r = m_state.recovery_cand_r * current_local_r;
+                        const V3D cand_body_t = m_state.recovery_cand_r * current_local_t + m_state.recovery_cand_t;
+                        const double cand_dt = (map_body_t - cand_body_t).norm();
+                        const double cand_drot_deg =
+                            Eigen::AngleAxisd(cand_body_r.transpose() * map_body_r).angle() * kRadToDeg;
+                        if (cand_dt <= m_config.track_max_delta_trans &&
+                            cand_drot_deg <= m_config.track_max_delta_deg)
+                            ++m_state.recovery_hits;
+                        else
+                            m_state.recovery_hits = 1;
+                    }
+                    else
+                    {
+                        m_state.recovery_hits = 1;
+                    }
+                    m_state.recovery_cand_r = next_r;
+                    m_state.recovery_cand_t = next_t;
+                    hits = m_state.recovery_hits;
+
+                    if (hits >= m_config.recovery_confirm_count)
+                    {
+                        m_state.last_offset_r = next_r;
+                        m_state.last_offset_t = next_t;
+                        m_state.align_failures = 0;
+                        m_state.recovery_hits = 0;
+                        m_state.recovery_search = false;
+                        m_state.localize_success = true;
+                        recovered = true;
+                    }
+                    else
+                    {
+                        failures = ++m_state.align_failures;
+                        if (failures >= m_config.max_align_failures)
+                        {
+                            m_state.recovery_search = true;
+                            m_state.align_failures = 0;
+                            hit_fail_limit = true;
+                        }
+                    }
+                }
+                if (recovered)
+                {
+                    RCLCPP_INFO(this->get_logger(),
+                        "[reloc] event=recover_ok dt=%.3f drot=%.2f hits=%d rough=%.6f refine=%.6f off_t=%.3f,%.3f,%.3f",
+                        dt, drot_deg, hits, diag.rough_score, diag.refine_score,
+                        next_t.x(), next_t.y(), next_t.z());
+                }
+                else
+                {
+                    RCLCPP_WARN(this->get_logger(),
+                        "[reloc] event=offset_rejected dt=%.3f drot=%.2f limit_t=%.3f limit_deg=%.2f rough=%.6f refine=%.6f recovery_hits=%d/%d",
+                        dt, drot_deg, m_config.track_max_delta_trans, m_config.track_max_delta_deg,
+                        diag.rough_score, diag.refine_score, hits, m_config.recovery_confirm_count);
+                    if (hit_fail_limit)
+                        RCLCPP_ERROR(this->get_logger(), "[reloc] event=fail_limit count=%d limit=%d",
+                                     failures, m_config.max_align_failures);
+                }
             }
             else
             {
+                bool hit_fail_limit = false;
+                int failures = 0;
+                {
+                    std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                    m_state.recovery_hits = 0;
+                    failures = ++m_state.align_failures;
+                    if (failures >= m_config.max_align_failures)
+                    {
+                        m_state.recovery_search = true;
+                        m_state.align_failures = 0;
+                        hit_fail_limit = true;
+                    }
+                }
                 RCLCPP_WARN(this->get_logger(),
-                    "[reloc] event=offset_rejected dt=%.3f dyaw=%.2f limit_t=%.3f limit_deg=%.2f rough=%.6f refine=%.6f",
-                    dt, dyaw_deg, m_config.track_max_delta_trans, m_config.track_max_delta_deg,
-                    diag.rough_score, diag.refine_score);
+                    "[reloc] event=offset_rejected dt=%.3f drot=%.2f limit_t=%.3f limit_deg=%.2f rough=%.6f refine=%.6f recovery_hits=0/%d",
+                    dt, drot_deg, m_config.track_max_delta_trans, m_config.track_max_delta_deg,
+                    diag.rough_score, diag.refine_score, m_config.recovery_confirm_count);
+                if (hit_fail_limit)
+                    RCLCPP_ERROR(this->get_logger(), "[reloc] event=fail_limit count=%d limit=%d",
+                                 failures, m_config.max_align_failures);
             }
         }
         sendBroadCastTF(current_time);
@@ -320,7 +439,9 @@ public:
             m_state.initial_guess.block<3, 1>(0, 3) = V3F(x, y, z);
             m_state.service_received = true;
             m_state.localize_success = false;
+            m_state.recovery_search = false;
             m_state.align_failures = 0;
+            m_state.recovery_hits = 0;
         }
 
         response->success = true;

@@ -87,7 +87,7 @@ void ICPLocalizer::setInput(const CloudType::Ptr &cloud)
     }
 }
 
-bool ICPLocalizer::align(M4F &guess, bool search)
+bool ICPLocalizer::align(M4F &guess, bool search, bool check_ambiguity)
 {
     m_diagnostics = AlignDiagnostics{};
     CloudType::Ptr aligned_cloud(new CloudType);
@@ -121,6 +121,7 @@ bool ICPLocalizer::align(M4F &guess, bool search)
     }
 
     m_rough_icp.setMaximumIterations(m_config.rough_max_iteration);
+    m_rough_icp.setMaxCorrespondenceDistance(m_config.rough_max_correspondence_distance);
     m_rough_icp.setInputSource(m_rough_inp);
     m_rough_icp.setInputTarget(m_rough_tgt);
     std::vector<RoughResult> rough;
@@ -152,7 +153,7 @@ bool ICPLocalizer::align(M4F &guess, bool search)
               [](const RoughResult &a, const RoughResult &b) { return a.score < b.score; });
     m_diagnostics.rough_score = rough.front().score;
 
-    if (search)
+    if (search && check_ambiguity)
     {
         const double yaw_limit = m_config.init_probe_yaw_deg * kDegToRad;
         for (std::size_t i = 1; i < rough.size(); ++i)
@@ -173,6 +174,7 @@ bool ICPLocalizer::align(M4F &guess, bool search)
     }
 
     m_refine_icp.setMaximumIterations(m_config.refine_max_iteration);
+    m_refine_icp.setMaxCorrespondenceDistance(m_config.refine_max_correspondence_distance);
     m_refine_icp.setInputSource(m_refine_inp);
     m_refine_icp.setInputTarget(m_refine_tgt);
     m_refine_icp.align(*aligned_cloud, rough.front().pose);

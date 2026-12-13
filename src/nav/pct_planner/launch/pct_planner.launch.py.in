@@ -47,13 +47,19 @@ def _launch_setup(context, *args, **kwargs):
     if LaunchConfiguration('regen_tomo').perform(context).lower() in ('true', '1'):
         arguments.append('--regen-tomo')
 
+    output_arg = LaunchConfiguration('output').perform(context).strip()
+    valid_outputs = {'screen', 'log', 'both', 'own_log', 'full', 'none'}
+    if output_arg not in valid_outputs:
+        raise RuntimeError(f'无效 output 参数: {output_arg!r}，允许值为 {sorted(valid_outputs)}')
+    node_output = {} if output_arg == 'none' else output_arg
+
     return [Node(
         package='pct_planner',
         executable='pct_planner_node',
         arguments=arguments,
         parameters=[{'use_sim_time': ParameterValue(
             LaunchConfiguration('use_sim_time'), value_type=bool)}],
-        output='screen',
+        output=node_output,
     )]
 
 
@@ -77,5 +83,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',
             description='使用 /clock 仿真时间（与仿真联调时置 true）'),
+        DeclareLaunchArgument(
+            'output', default_value='screen',
+            description='节点输出方式（screen / log / both / own_log / full / none）'),
         OpaqueFunction(function=_launch_setup),
     ])

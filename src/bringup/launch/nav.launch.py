@@ -6,6 +6,8 @@ Pair with the simulation-only entry point:
     ros2 launch bringup sim.launch.py rviz:=false
     # terminal B
     ros2 launch bringup nav.launch.py
+    # 静默终端节点输出，仅将日志写入 runlog/<YYYYMMDD_HHMMSS>/：
+    ros2 launch bringup nav.launch.py log_screen:=false
 """
 
 from launch import LaunchDescription

@@ -7,12 +7,14 @@ The stack is meant to run next to the simulation-only entry point:
     ros2 launch bringup sim.launch.py rviz:=false
     # terminal B
     ros2 launch bringup nav.launch.py x:=0 y:=0 z:=0 yaw:=0
+    # 仅写文件、静默终端节点日志：
+    ros2 launch bringup nav.launch.py log_screen:=false
 
 链路：RViz 单击 -> PCT 全局路径（/pct_path）-> SCAN-Planner 局部轨迹（/plan）
 -> 速度指令（/cmd_vel）-> Go2 控制器。
+节点日志默认落盘到 <workspace>/runlog/<YYYYMMDD_HHMMSS>/（含单节点日志与 all.log）。
 """
 
-import os
 from pathlib import Path
 
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo
@@ -21,16 +23,8 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
-from . import slam
-from .launch_utils import enabled, file_argument, share
-
-
-def _workspace_root():
-    """工作空间根目录：取 install 前缀的上一级，回退到 share 路径的固定层级。"""
-    prefix = os.environ.get('COLCON_PREFIX_PATH', '')
-    if prefix:
-        return Path(prefix.split(os.pathsep)[0]).parent
-    return share('bringup').parents[3]
+from . import run_log, slam
+from .launch_utils import enabled, file_argument, share, workspace_root
 
 
 def _map_dir(context):
@@ -38,7 +32,7 @@ def _map_dir(context):
     if value:
         path = Path(value).expanduser().absolute()
     else:
-        root = _workspace_root()
+        root = workspace_root()
         candidates = sorted(root.glob('data/maps/*/map.pcd'))
         if not candidates:
             raise RuntimeError(
@@ -50,7 +44,7 @@ def _map_dir(context):
     return path
 
 
-def _local_planner_actions(context, use_sim_time):
+def _local_planner_actions(context, use_sim_time, *, output='screen'):
     """Go2 局部规划：SCAN-Planner 跟踪 /pct_path，并把速度指令发到 /cmd_vel。
 
     数值参数全部来自 scan_planner 的 config/scan_planner.yaml（或 local_planner_config）；
@@ -68,7 +62,7 @@ def _local_planner_actions(context, use_sim_time):
     return [
         LogInfo(msg=f'局部规划：SCAN-Planner（{frame_id} -> body，输出 /cmd_vel，配置 {params_file}）'),
         Node(
-            package='scan_planner', executable='motion_plan', output='screen',
+            package='scan_planner', executable='motion_plan', output=output,
             parameters=[params_file, {
                 # 坐标系契约：全局与局部规划共用 map，SLAM 链末端为 body。
                 'use_sim_time': use_sim_time,
@@ -89,18 +83,28 @@ def _local_planner_actions(context, use_sim_time):
 
 
 def setup(context):
+    save_log, log_screen, log_base_dir = run_log.resolve_log_options(context)
     use_sim_time = enabled(context, 'use_sim_time')
     map_dir = _map_dir(context)
     pcd = map_dir / 'map.pcd'
 
-    actions = [
+    output = run_log.node_output(log_screen)
+    pct_output = 'screen' if log_screen else 'none'
+
+    actions = []
+    if save_log:
+        _, log_actions, _ = run_log.setup_run_log(
+            log_base_dir, exclude_executables=('rviz2',))
+        actions.extend(log_actions)
+
+    actions.extend([
         LogInfo(msg=f'导航栈：地图 {map_dir}'),
         # FASTLIO2 前端：发布 lidar -> body 与 /fastlio2/{body_cloud,lio_odom}。
-        *slam.lio_actions(context),
+        *slam.lio_actions(context, output=output),
         # 重定位：ICP 对齐当前扫描与地图，发布 map -> lidar。
         Node(
             package='localizer', executable='localizer_node', namespace='localizer',
-            output='screen',
+            output=output,
             parameters=[{'use_sim_time': use_sim_time, 'config_path': str(
                 share('localizer') / 'config' / 'localizer.yaml')}],
         ),
@@ -114,16 +118,17 @@ def setup(context):
                 'frame_id': LaunchConfiguration('frame_id').perform(context),
                 'regen_tomo': LaunchConfiguration('regen_tomo').perform(context),
                 'use_sim_time': str(use_sim_time).lower(),
+                'output': pct_output,
             }.items(),
         ),
-    ]
+    ])
 
     if enabled(context, 'local_planner'):
-        actions.extend(_local_planner_actions(context, use_sim_time))
+        actions.extend(_local_planner_actions(context, use_sim_time, output=output))
 
     if enabled(context, 'relocalize'):
         actions.append(Node(
-            package='bringup', executable='relocalize_once', output='screen',
+            package='bringup', executable='relocalize_once', output=output,
             arguments=[
                 '--pcd', str(pcd),
                 '--x', LaunchConfiguration('x').perform(context),
@@ -137,7 +142,7 @@ def setup(context):
         rviz_config = file_argument(context, 'rviz_config', default=PathJoinSubstitution([
             FindPackageShare('bringup'), 'config', 'nav.rviz']))
         actions.append(Node(
-            package='rviz2', executable='rviz2', output='screen',
+            package='rviz2', executable='rviz2', output=output,
             parameters=[{'use_sim_time': use_sim_time}],
             arguments=['-d', rviz_config],
         ))
@@ -189,4 +194,5 @@ def arguments():
         DeclareLaunchArgument(
             'rviz_config', default_value='',
             description='RViz 配置路径（默认 bringup/config/nav.rviz）'),
+        *run_log.arguments(),
     ]

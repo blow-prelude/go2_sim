@@ -20,6 +20,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_world_resources test/test_world_resources.py)
   ament_add_pytest_test(test_sim_mapping_launch test/test_sim_mapping_launch.py)
+  ament_add_pytest_test(test_nav_launch test/test_nav_launch.py)
 
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights

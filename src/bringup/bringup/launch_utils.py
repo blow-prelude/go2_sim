@@ -1,5 +1,6 @@
 """Common launch argument and process handling."""
 
+import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
@@ -10,6 +11,14 @@ from launch.substitutions import LaunchConfiguration
 
 def share(package):
     return Path(get_package_share_directory(package))
+
+
+def workspace_root():
+    """工作空间根目录：优先取 COLCON_PREFIX_PATH 首项上级，回退到 share 路径的固定层级。"""
+    prefix = os.environ.get('COLCON_PREFIX_PATH', '')
+    if prefix:
+        return Path(prefix.split(os.pathsep)[0]).parent
+    return share('bringup').parents[3]
 
 
 def enabled(context, name):
